@@ -1,0 +1,137 @@
+#[path = "send/portal.rs"]
+mod portal;
+#[path = "send/x11.rs"]
+mod x11;
+
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStringExt;
+use std::sync::Arc;
+
+use gstreamer::{self as gst, prelude::*};
+use tokio::process::Command;
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
+
+use crate::platform::casting::{Capabilities, Capture, Error, SourceKind};
+
+fn source_bit(kind: SourceKind) -> u32 {
+    match kind {
+        SourceKind::Screen => 1,
+        SourceKind::Window => 2,
+        SourceKind::Extend => 4,
+    }
+}
+
+fn sources(mask: u32) -> Vec<SourceKind> {
+    [SourceKind::Screen, SourceKind::Window, SourceKind::Extend]
+        .into_iter()
+        .filter(|kind| mask & source_bit(*kind) != 0)
+        .collect()
+}
+
+fn output_sink() -> Option<String> {
+    let provider = gst::DeviceProviderFactory::by_name("pipewiredeviceprovider")?;
+    provider.devices().iter().find_map(|device| {
+        let props = device.properties()?;
+        (device.device_class() == "Audio/Sink" && props.get::<bool>("is-default").ok()?)
+            .then(|| props.get::<String>("node.name").ok())?
+    })
+}
+
+fn monitor_audio() -> Result<gst::Element, Error> {
+    let sink = output_sink().ok_or("No default PipeWire output is available")?;
+    let properties = gst::Structure::builder("properties")
+        .field("stream.capture.sink", "true")
+        .field("node.dont-fallback", "true")
+        .build();
+    Ok(gst::ElementFactory::make("pipewiresrc")
+        .property("target-object", sink)
+        .property("stream-properties", properties)
+        .property("provide-clock", false)
+        .property("do-timestamp", true)
+        .build()?)
+}
+
+pub(crate) async fn capabilities() -> Result<Capabilities, Error> {
+    gst::init()?;
+    let mask = portal::source_types().await? | x11::source_types();
+    Ok(Capabilities {
+        sources: sources(mask),
+        playback_audio: output_sink().is_some(),
+    })
+}
+
+fn parent_window(window: &Window) -> String {
+    match window.window_handle().map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Xlib(handle)) => format!("x11:{:x}", handle.window),
+        Ok(RawWindowHandle::Xcb(handle)) => format!("x11:{:x}", handle.window.get()),
+        _ => String::new(),
+    }
+}
+
+async fn dialog(command: &mut Command) -> Result<Option<OsString>, Error> {
+    let output = match command.kill_on_drop(true).output().await {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err("Install zenity to use the picker without a desktop portal".into());
+        }
+        result => result?,
+    };
+    match output.status.code() {
+        Some(0) => {
+            let mut bytes = output.stdout;
+            if bytes.last() == Some(&b'\n') {
+                bytes.pop();
+            }
+            Ok(Some(OsString::from_vec(bytes)))
+        }
+        Some(1) => Ok(None),
+        _ => Err(format!("The source picker failed: {}", output.status).into()),
+    }
+}
+
+pub(crate) async fn open(
+    window: Arc<Window>,
+    kind: SourceKind,
+    audio: bool,
+) -> Result<Capture, Error> {
+    gst::init()?;
+    let audio = audio.then(monitor_audio).transpose()?;
+    if portal::source_types().await? & source_bit(kind) != 0 {
+        let result = portal::capture(&parent_window(&window), kind, audio.clone()).await;
+        match result {
+            Err(error)
+                if portal::unavailable(&error) && x11::source_types() & source_bit(kind) != 0 => {}
+            other => return other,
+        }
+    }
+    if x11::source_types() & source_bit(kind) != 0 {
+        return x11::capture(kind, audio).await;
+    }
+    Err("The selected capture source is unavailable".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_portal_allows_fallback_and_refused_permission_ends_capture() {
+        let missing: Error =
+            zbus::Error::from(zbus::fdo::Error::ServiceUnknown(String::new())).into();
+        let denied: Error = zbus::Error::from(zbus::fdo::Error::AccessDenied(String::new())).into();
+        assert!(portal::unavailable(&missing));
+        assert!(!portal::unavailable(&denied));
+        assert!(!portal::unavailable(
+            &crate::platform::casting::Cancelled.into()
+        ));
+    }
+
+    #[test]
+    fn extend_requires_an_advertised_virtual_output() {
+        assert_eq!(sources(2), [SourceKind::Window]);
+        assert_eq!(sources(3), [SourceKind::Screen, SourceKind::Window]);
+        assert_eq!(sources(4), [SourceKind::Extend]);
+        assert!(sources(8).is_empty());
+    }
+}

@@ -1,0 +1,400 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      android_code: ${{ steps.version.outputs.android_code }}
+      epoch: ${{ steps.version.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate release tag
+        id: version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          if [[ "$version" == 0.0.0 ]]; then
+            echo "Version 0.0.0 is reserved for local builds" >&2
+            exit 1
+          fi
+          android_code=$(SOFTSCREEN_VERSION="$version" python3 tools/version.py --android-code)
+          echo "android_code=$android_code" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOFTSCREEN_VERSION: ${{ needs.validate.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install just
+        run: |
+          sh docker/install-just.sh "$RUNNER_TEMP/softscreen-bin"
+          echo "$RUNNER_TEMP/softscreen-bin" >> "$GITHUB_PATH"
+      - name: Build and check the portable archive
+        run: just check-package-host-tar
+      - name: Record archive checksum
+        working-directory: build/release
+        run: sha256sum "softscreen-$SOFTSCREEN_VERSION-linux-amd64.tar.gz" > SHA256SUMS-linux
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-linux
+          path: build/release/
+          compression-level: 0
+          if-no-files-found: error
+
+  arch:
+    needs: [validate, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SOFTSCREEN_VERSION: ${{ needs.validate.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.epoch }}
+      SOFTSCREEN_HOMEPAGE: https://github.com/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install just
+        run: |
+          sh docker/install-just.sh "$RUNNER_TEMP/softscreen-bin"
+          echo "$RUNNER_TEMP/softscreen-bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-linux
+          path: build/portable
+      - name: Build and check the Arch package
+        run: |
+          (cd build/portable && sha256sum -c SHA256SUMS-linux)
+          just HOST_ARCHIVE="build/portable/softscreen-$SOFTSCREEN_VERSION-linux-amd64.tar.gz" check-package-arch
+      - name: Record package checksum
+        working-directory: build/release
+        run: sha256sum "softscreen-$SOFTSCREEN_VERSION-1-x86_64.pkg.tar.zst" > SHA256SUMS-arch
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-arch
+          path: build/release/
+          compression-level: 0
+          if-no-files-found: error
+
+  debian:
+    needs: [validate, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution: [trixie, resolute]
+    env:
+      SOFTSCREEN_VERSION: ${{ needs.validate.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.epoch }}
+      SOFTSCREEN_HOMEPAGE: https://github.com/${{ github.repository }}
+      DEB_DISTRIBUTION: ${{ matrix.distribution }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install just
+        run: |
+          sh docker/install-just.sh "$RUNNER_TEMP/softscreen-bin"
+          echo "$RUNNER_TEMP/softscreen-bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v8
+        if: matrix.distribution == 'resolute'
+        with:
+          name: packages-linux
+          path: build/portable
+      - name: Build and check the Debian package
+        if: matrix.distribution == 'trixie'
+        run: just check-package-deb
+      - name: Build and check the Ubuntu package
+        if: matrix.distribution == 'resolute'
+        run: |
+          (cd build/portable && sha256sum -c SHA256SUMS-linux)
+          just HOST_ARCHIVE="build/portable/softscreen-$SOFTSCREEN_VERSION-linux-amd64.tar.gz" check-package-deb
+      - name: Record package checksum
+        working-directory: build/release
+        run: sha256sum "softscreen_${SOFTSCREEN_VERSION}-1.${DEB_DISTRIBUTION}_amd64.deb" > "SHA256SUMS-$DEB_DISTRIBUTION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.distribution }}
+          path: build/release/
+          compression-level: 0
+          if-no-files-found: error
+
+  windows:
+    needs: validate
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      SOFTSCREEN_VERSION: ${{ needs.validate.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.epoch }}
+      RUSTUP_TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - name: Install sender dependencies
+        run: npm --prefix web ci
+      - name: Install Rust and GStreamer
+        shell: pwsh
+        run: |
+          rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = "$env:RUNNER_TEMP\gstreamer.exe"
+          $sdk = "$env:RUNNER_TEMP\gstreamer"
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne 'ce4008705e8c6fe92803535b82fb3d6551e183f438e6ef26682ac4d0aca61076') { throw 'Invalid GStreamer installer checksum' }
+          $install = Start-Process $installer -ArgumentList "/CURRENTUSER /VERYSILENT /NORESTART /TYPE=devel /DIR=`"$sdk`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "GStreamer installer exited with $($install.ExitCode)" }
+          "$sdk\bin" >> $env:GITHUB_PATH
+          "PKG_CONFIG=$sdk\bin\pkg-config.exe" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$sdk\lib\pkgconfig" >> $env:GITHUB_ENV
+      - name: Build and check the Windows archive
+        shell: bash
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          python -X utf8 tools/package_windows.py target/x86_64-pc-windows-msvc/release/softscreen.exe build/release
+          python -X utf8 tools/check_release_archive.py "build/release/softscreen-$SOFTSCREEN_VERSION-windows-amd64.zip" "$SOFTSCREEN_VERSION"
+      - name: Record archive checksum
+        shell: bash
+        working-directory: build/release
+        run: sha256sum "softscreen-$SOFTSCREEN_VERSION-windows-amd64.zip" > SHA256SUMS-windows
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-windows
+          path: build/release/
+          compression-level: 0
+          if-no-files-found: error
+
+  windows-runtime:
+    needs: [validate, windows]
+    runs-on: windows-2025
+    timeout-minutes: 10
+    env:
+      SOFTSCREEN_VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-windows
+          path: build/release/
+      - name: Run the extracted app and verify its media factories
+        shell: pwsh
+        run: python -X utf8 tools/check_windows_package.py "build/release/softscreen-$env:SOFTSCREEN_VERSION-windows-amd64.zip" $env:SOFTSCREEN_VERSION
+
+  macos:
+    needs: validate
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      SOFTSCREEN_VERSION: ${{ needs.validate.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.epoch }}
+      RUSTUP_TOOLCHAIN: 1.99.1
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - name: Install sender dependencies
+        run: npm --prefix web ci
+      - name: Install GStreamer
+        working-directory: ${{ runner.temp }}
+        run: |
+          base=https://gstreamer.freedesktop.org/data/pkg/osx/1.28.9
+          runtime=gstreamer-1.0-1.28.9-universal.pkg
+          devel=gstreamer-1.0-devel-1.28.9-universal.pkg
+          curl -fsSLO "$base/$runtime"
+          curl -fsSLO "$base/$devel"
+          echo "05d27c8e9b4374bbcf1788cf1604bb4b1a4bdcbdc13bc37b67d3a225c8aa86a6  $runtime" | shasum -a 256 -c -
+          echo "54e27ccc9af096f7f12cff32b6111b7f1b867d968cb8888e80719ad46a97c777  $devel" | shasum -a 256 -c -
+          sudo installer -pkg "$runtime" -target /
+          sudo installer -pkg "$devel" -target /
+          sdk=/Library/Frameworks/GStreamer.framework/Versions/1.0
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+          echo "PKG_CONFIG=$sdk/bin/pkg-config" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$sdk/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin
+      - name: Build and check the macOS archive
+        run: |
+          cargo build --locked --release --target aarch64-apple-darwin
+          python3 tools/package_macos.py target/aarch64-apple-darwin/release/softscreen build/release
+          python3 tools/check_release_archive.py "build/release/softscreen-$SOFTSCREEN_VERSION-macos-arm64.zip" "$SOFTSCREEN_VERSION"
+      - name: Record archive checksum
+        working-directory: build/release
+        run: shasum -a 256 "softscreen-$SOFTSCREEN_VERSION-macos-arm64.zip" > SHA256SUMS-macos
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-macos
+          path: build/release/
+          compression-level: 0
+          if-no-files-found: error
+
+  macos-runtime:
+    needs: [validate, macos]
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      SOFTSCREEN_VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-macos
+          path: build/release/
+      - name: Load Softscreen and its media plugins on a clean Mac
+        run: |
+          test ! -e /Library/Frameworks/GStreamer.framework
+          name="softscreen-$SOFTSCREEN_VERSION-macos-arm64"
+          cd build/release
+          shasum -a 256 -c SHA256SUMS-macos
+          unzip -q "$name.zip" -d "$RUNNER_TEMP"
+          python3 "$GITHUB_WORKSPACE/tools/check_macos_runtime.py" "$RUNNER_TEMP/$name/Softscreen.app" "$SOFTSCREEN_VERSION"
+
+  android:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOFTSCREEN_VERSION: ${{ needs.validate.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.epoch }}
+      RUSTUP_TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - name: Install sender dependencies
+        run: npm --prefix web ci
+      - name: Install the GStreamer Android SDK
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=gstreamer-1.0-android-universal-1.28.9.tar.xz
+          curl -fsSLO "https://gstreamer.freedesktop.org/data/pkg/android/1.28.9/$archive"
+          echo "04ca3f41c8fc7359c4f92f3705ffee0533890b1f5ea94a49509f1ede0d241a53  $archive" | sha256sum -c -
+          mkdir gstreamer
+          tar -xJf "$archive" -C gstreamer --wildcards 'arm64/*'
+          echo "GSTREAMER_ROOT_ANDROID=$PWD/gstreamer" >> "$GITHUB_ENV"
+      - name: Install build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build and check the Android APK
+        env:
+          ANDROID_VERSION_CODE: ${{ needs.validate.outputs.android_code }}
+        run: |
+          android/gradlew -p android testDebugUnitTest
+          python3 tools/package_android.py release
+          package="build/release/softscreen-$SOFTSCREEN_VERSION-android-arm64.apk"
+          python3 tools/check_release_archive.py "$package" "$SOFTSCREEN_VERSION"
+          badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$package")
+          grep -F " versionCode='$ANDROID_VERSION_CODE' versionName='$SOFTSCREEN_VERSION'" <<< "$badging"
+          grep -Fx "sdkVersion:'29'" <<< "$badging"
+          grep -Fx "native-code: 'arm64-v8a'" <<< "$badging"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$package" |
+            python3 tools/check_android_manifest.py
+      - name: Sign the Android APK
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          package="build/release/softscreen-$SOFTSCREEN_VERSION-android-arm64.apk"
+          keystore="$RUNNER_TEMP/release.jks"
+          release_certificate=972ed7102dc02bebe033d4e409751c05077efd66f95a10752532395414feebd9
+          umask 077
+          trap 'rm -f "$keystore"' EXIT
+          base64 -d <<< "$ANDROID_KEYSTORE" > "$keystore"
+          "$tools/zipalign" -c -P 16 4 "$package"
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias softscreen \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --v4-signing-enabled false \
+            --out "$package.signed" "$package"
+          mv "$package.signed" "$package"
+          # Installed copies only accept updates signed with the release key.
+          "$tools/apksigner" verify --print-certs "$package" | tee "$RUNNER_TEMP/certs"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $release_certificate" "$RUNNER_TEMP/certs"
+      - name: Record APK checksum
+        working-directory: build/release
+        run: sha256sum "softscreen-$SOFTSCREEN_VERSION-android-arm64.apk" > SHA256SUMS-android
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-android
+          path: build/release/
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: [validate, test, linux, arch, debian, windows-runtime, macos-runtime, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      SOFTSCREEN_VERSION: ${{ needs.validate.outputs.version }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: release
+      - name: Verify release assets
+        working-directory: release
+        run: |
+          cat SHA256SUMS-{linux,arch,trixie,resolute,windows,macos,android} > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          test -f "softscreen-$SOFTSCREEN_VERSION-linux-amd64.tar.gz"
+          test -f "softscreen-$SOFTSCREEN_VERSION-1-x86_64.pkg.tar.zst"
+          for distribution in trixie resolute; do
+            test -f "softscreen_${SOFTSCREEN_VERSION}-1.${distribution}_amd64.deb"
+          done
+          test -f "softscreen-$SOFTSCREEN_VERSION-windows-amd64.zip"
+          test -f "softscreen-$SOFTSCREEN_VERSION-macos-arm64.zip"
+          test -f "softscreen-$SOFTSCREEN_VERSION-android-arm64.apk"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes \
+            release/*.tar.gz release/*.pkg.tar.zst release/*.deb \
+            "release/softscreen-$SOFTSCREEN_VERSION-windows-amd64.zip" \
+            "release/softscreen-$SOFTSCREEN_VERSION-macos-arm64.zip" \
+            "release/softscreen-$SOFTSCREEN_VERSION-android-arm64.apk" release/SHA256SUMS
+          gh release edit "$RELEASE_TAG" --draft=false

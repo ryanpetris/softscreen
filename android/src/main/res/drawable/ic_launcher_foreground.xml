@@ -1,0 +1,16 @@
+<!-- The artwork of packaging/icons/app.svg without its tile. The viewport fits the
+     artwork inside the 66dp safe zone of the 108dp layer, centered on its bounds. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="648" android:viewportHeight="648">
+    <group android:translateX="68" android:translateY="84">
+        <path android:fillColor="#6ea8ff" android:strokeColor="#6ea8ff"
+            android:strokeWidth="12" android:strokeLineJoin="round"
+            android:pathData="M172.2 102 A92 92 0 0 0 256 232 A44 44 0 0 1 278.2 314 H140 A38 38 0 0 1 102 276 V140 A38 38 0 0 1 140 102 Z"/>
+        <path android:fillColor="#e2e4e9" android:strokeColor="#e2e4e9"
+            android:strokeWidth="12" android:strokeLineJoin="round"
+            android:pathData="M339.8 314 A92 92 0 0 0 256 184 A44 44 0 0 1 233.8 102 H372 A38 38 0 0 1 410 140 V276 A38 38 0 0 1 372 314 Z"/>
+        <path android:fillColor="#8d93a0"
+            android:pathData="M208 352 H304 A16 16 0 0 1 304 384 H208 A16 16 0 0 1 208 352 Z"/>
+    </group>
+</vector>

@@ -1,0 +1,195 @@
+@font-face {
+  font-family: Inter;
+  src: url("../../assets/Inter-Regular.ttf") format("truetype");
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  font-family: Inter, system-ui, sans-serif;
+  background: #101114;
+  color: #e2e4e9;
+}
+
+body {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 1rem 0;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+}
+
+main {
+  width: min(24rem, calc(100% - 2rem));
+}
+
+section {
+  padding: min(1.5rem, 7.5vw);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 1rem;
+  background: #1e2026;
+  box-shadow: 0 0.75rem 2.5rem rgba(0, 0, 0, 0.55);
+}
+
+h1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 0 1.25rem;
+  font-size: 1.25rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* The negative margin offsets the icon's transparent edge, so its tile lines up with the text. */
+h1 img {
+  width: 2.75rem;
+  height: 2.75rem;
+  margin-left: -0.2rem;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1.25rem;
+}
+
+.pin-footer {
+  justify-content: flex-start;
+  padding-top: 1rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+button {
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.primary {
+  background: #6ea8ff;
+  color: #101114;
+}
+
+.danger {
+  background: #c42b1c;
+  color: #fff;
+}
+
+button:enabled:hover { filter: brightness(1.15); }
+button:focus-visible, summary:focus-visible { outline: 2px solid #6ea8ff; outline-offset: 2px; }
+button:disabled { opacity: 0.45; cursor: default; }
+
+/* Stacked, the actions take the full width in the order they read. */
+@media (max-width: 20rem) {
+  .controls { flex-direction: column; }
+}
+
+details {
+  margin: 1.25rem 0 -0.75rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  color: #b5bac4;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
+/* Toggling Show Stats can move Stop to the height of the pointer. The widths keep the two side by
+   side at any text size, so a second click cannot end the cast. */
+.stop {
+  align-self: flex-end;
+  width: min(4.25rem, 45%);
+  padding: 0;
+}
+
+summary {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 53%;
+  margin-top: 0.25rem;
+  padding: 0.75rem 0.5rem 0.75rem 0;
+  border-radius: 0.5rem;
+  cursor: pointer;
+}
+
+dl {
+  margin: 0.5rem 0 0.75rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* A value that does not fit next to its label goes below it. */
+dl div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
+}
+
+dl div + div { margin-top: 0.5rem; }
+dt { flex: 0 1 7rem; }
+dd { flex: 1 1 10rem; margin: 0; color: #e2e4e9; }
+
+p {
+  min-height: 2.8em;
+  margin: 0.75rem 0 0;
+  color: #b5bac4;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+label {
+  display: block;
+  margin-bottom: 0.375rem;
+  color: #b5bac4;
+  font-size: 0.875rem;
+}
+
+.pin {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid #555a65;
+  border-radius: 0.5rem;
+  background: #0a0b0d;
+  color: inherit;
+  font: inherit;
+  font-size: 1.5rem;
+  letter-spacing: 0.3em;
+  font-variant-numeric: tabular-nums;
+}
+
+.pin[aria-invalid="true"] { border-color: #ff8f80; }
+.pin:focus { outline: 2px solid #6ea8ff; outline-offset: 1px; }
+
+#pin-status { margin-top: 0.5rem; }
+
+.error { color: #ff8f80; }
+
+.verified {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 0;
+  margin: 0 0 0.75rem;
+  color: #6ea8ff;
+}
+
+.verified svg {
+  width: 1em;
+  height: 1em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 18;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

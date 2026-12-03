@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Softscreen
+Comment=Share or view a screen on the local network
+Exec=softscreen
+Icon=dev.petris.softscreen
+Terminal=false
+Categories=AudioVideo;Video;
+StartupNotify=true
+StartupWMClass=dev.petris.softscreen
+Keywords=screen sharing;sender;receiver;video;

@@ -1,0 +1,5 @@
+softscreen usr/bin
+dev.petris.softscreen.desktop usr/share/applications
+dev.petris.softscreen.png usr/share/icons/hicolor/512x512/apps
+dev.petris.softscreen.svg usr/share/icons/hicolor/scalable/apps
+README.md docs notices DEPENDENCIES.md dependencies.json VERSION usr/share/doc/softscreen

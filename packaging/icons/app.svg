@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs><linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3d45"/><stop offset="1" stop-color="#2a2c32"/></linearGradient></defs>
+  <rect x="40" y="56" width="432" height="416" rx="80" fill="#16171b"/>
+  <rect x="40" y="40" width="432" height="416" rx="80" fill="url(#bezel)"/>
+  <g stroke-width="12" stroke-linejoin="round">
+    <path fill="#6ea8ff" stroke="#6ea8ff"
+          d="M172.2 102 A92 92 0 0 0 256 232 A44 44 0 0 1 278.2 314 H140 A38 38 0 0 1 102 276 V140 A38 38 0 0 1 140 102 Z"/>
+    <path fill="#e2e4e9" stroke="#e2e4e9"
+          d="M339.8 314 A92 92 0 0 0 256 184 A44 44 0 0 1 233.8 102 H372 A38 38 0 0 1 410 140 V276 A38 38 0 0 1 372 314 Z"/>
+  </g>
+  <rect x="192" y="352" width="128" height="32" rx="16" fill="#8d93a0"/>
+</svg>

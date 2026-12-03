@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application' version '9.3.3'
+}
+
+def releaseVersion = providers.environmentVariable('SOFTSCREEN_VERSION').getOrElse('0.0.0')
+def releaseCode = providers.exec {
+    workingDir '..'
+    commandLine 'python3', 'tools/version.py', '--android-code'
+}.standardOutput.asText.get().trim().toInteger()
+android {
+    namespace = 'dev.petris.softscreen'
+    compileSdk = 36
+    ndkVersion = '30.0.16248370'
+    defaultConfig {
+        applicationId = 'dev.petris.softscreen'
+        minSdk = 29
+        targetSdk = 34
+        versionCode = releaseCode
+        versionName = releaseVersion
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    sourceSets.main {
+        java.srcDir('build/gstreamer/java')
+        jniLibs.srcDir('build/native')
+        assets.srcDir('build/assets')
+    }
+}
+
+def ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+def nativeBuild = tasks.register('buildSoftscreen', Exec) {
+    environment 'ANDROID_NDK_HOME', ndkDirectory.get().asFile.absolutePath
+    workingDir '..'
+    commandLine 'python3', 'tools/package_android.py', 'native'
+}
+
+tasks.named('preBuild').configure { dependsOn nativeBuild }
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.18.1'
+}

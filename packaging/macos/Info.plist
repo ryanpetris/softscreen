@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>softscreen</string>
+	<key>CFBundleIconFile</key>
+	<string>Softscreen</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.petris.softscreen</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Softscreen</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>0.0.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_softscreen._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Softscreen finds nearby receivers and shares screens on your local network.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Share the screen or window you select with the receiver. You can also share playback audio.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Softscreen shares playback audio when you include it in a cast.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

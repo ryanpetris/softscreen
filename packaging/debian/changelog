@@ -1,0 +1,5 @@
+softscreen (@VERSION@) @DISTRIBUTION@; urgency=medium
+
+  * Softscreen application package.
+
+ -- Ryan Petris <ryan@petris.net>  @DATE@

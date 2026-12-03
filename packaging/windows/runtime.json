@@ -1,0 +1,80 @@
+{
+  "Microsoft Visual C++ Runtime": {
+    "msvcp140.dll": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9",
+    "vcruntime140.dll": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066",
+    "vcruntime140_1.dll": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"
+  },
+  "glib": {
+    "gio-2.0-0.dll": "37c13fbe3516e5d8e7d9816550a2e313f86a4e161b06c6561312d060c9c6faf8",
+    "glib-2.0-0.dll": "d0ac72ae4c3b204742c56b5d9c1b74428b04ec9445bc67a5db54c8800010ec10",
+    "gmodule-2.0-0.dll": "2178864cfe8de39e9a49db14cffdd2c7f776bd6b7f2e5f1c2bc2dc3e560d623b",
+    "gobject-2.0-0.dll": "b43379235ef702d08c80108a6171434c3792f1ecdf843226127be26e3bed0a65"
+  },
+  "gst-plugins-bad-1.0": {
+    "gstsctp-1.0-0.dll": "d8de51f6e53f8147bce063ee845fd06dc0347f29852b0b38413f69928d37bdea",
+    "gstwebrtc-1.0-0.dll": "a3d720cf65ec704492298c77e0f4f412e75d4b4c80a8dbc2d5b5a213fdbdda71",
+    "gstwebrtcnice-1.0-0.dll": "94679334b3e864671030d0e3db6b7072adef530028a3cc7983b2d224917ce6f0",
+    "plugins/gstdtls.dll": "bd1686a4262032d0be462bd44a048dd67ec23a581aca9431b2b2fe56fce9009e",
+    "plugins/gstsrtp.dll": "522e2df9c48d6bbb1fd55390475d9491484878d757d388c6354be5f802cd0d4e",
+    "plugins/gstwasapi2.dll": "b1ac43dbcb13e02a3a569c733c5caaccf5fc328c1c9689d4eb593b587a9fcd91",
+    "plugins/gstwebrtc.dll": "0be7b4242082f68558c6bac9f09c94e3d1a1ee3c05f376982b0b65cd0e9c55a0"
+  },
+  "gst-plugins-base-1.0": {
+    "gstapp-1.0-0.dll": "46c223bba1dfc54e49092622ede63f3a42b4f727c9f1eafee21701fbba049b92",
+    "gstaudio-1.0-0.dll": "337878a9a20873e3a20bb22660a20656b373807faa42557c4f3e1a55763e4505",
+    "gstpbutils-1.0-0.dll": "59eaa002a9092a5033cfa0990a2133bc327e3e366d1cb2e3b191b1ea5231d57b",
+    "gstrtp-1.0-0.dll": "997bd0fb1d704209051ad3e5c94ca0732ba6f402d49d9af63f43362a8368ff97",
+    "gstsdp-1.0-0.dll": "170428cec90d172893ec827ee988d972abed62bb8bad054bb0aaaeca4124120e",
+    "gsttag-1.0-0.dll": "e118d2560ca61fcd95faa95fb7dc96642cc1428f2f75aeff42a9b96cb3897172",
+    "gstvideo-1.0-0.dll": "4bbcec3ac18943685792e21910e1878bfc61ecc165b64daf5341b9fff9f216af",
+    "plugins/gstapp.dll": "cda81fcd0e2ccba5a2158fa18767fc0d2a913b7d40374c964cc264b9c13df3a0",
+    "plugins/gstaudioconvert.dll": "71bd76c52365882682def7c093afad8f53ceaa8ec52d51c6c07acd5938287c84",
+    "plugins/gstaudioresample.dll": "690f4d32dc6b847b7f0f5dc2a9adbc3ac527b1d234bb1425c78f30d2af972511",
+    "plugins/gstopus.dll": "5997942a2a7571b5468f13a4f16bd72bc55c6949739fd6daa91f02228eacbda7",
+    "plugins/gstvideoconvertscale.dll": "de9b0d7697f2095f1d221b7842b09dc586500c7eb02a379697301143e9836816"
+  },
+  "gst-plugins-good-1.0": {
+    "plugins/gstrtp.dll": "b2743875efcdd4f3ae1cd1587175fb456328c1045ec44114ff15539ba788ad07",
+    "plugins/gstrtpmanager.dll": "225692fb89a1de6bd89cecee403791e9c697c2e37cf74715f623a13822d1ce25",
+    "plugins/gstvpx.dll": "00ce83a944ed4636c1afe51f5bb6aa275e021eec0a1183660f9c3479f0a4358a"
+  },
+  "gstreamer-1.0": {
+    "gst-plugin-scanner.exe": "4d494bc05fc46e1e68217a5e17651b161d06729c1ab6b4401223eab140d7673f",
+    "gstbase-1.0-0.dll": "040164d15e312d3b561fbf22eaffcf6830ee9f57c92b9517e6f9ed26f963db98",
+    "gstnet-1.0-0.dll": "1304b4808c28004f82546e7c96c062cba706a3a075769bc56f0e0c56aacd5866",
+    "gstreamer-1.0-0.dll": "87b7c83e8b32a8b7cf01cddf89050a31876282334f54880ab2f9c0452f498271",
+    "plugins/gstcoreelements.dll": "45ace495e62849a50ea2c9116fb8da2533b499ae34988ca8eff5a627fc48bf26"
+  },
+  "libffi": {
+    "ffi-7.dll": "4ecf5f88b179103206f5b49e8a425bd489124b46c90dbdf489b147119b96c558"
+  },
+  "libnice": {
+    "nice-10.dll": "4e4b6594fd2d4cb41f4af8b54d4f5d4d7d7aaf35d01b8191d8b4bbe2f7362f91",
+    "plugins/gstnice.dll": "b035f5950d32836d517690960c342f309e708b72afa25a2f2ea70c7e410e27bc"
+  },
+  "libsrtp": {
+    "srtp2-1.dll": "b6005ad2f40559374e4cc385cf0b201c2300eb5fafa06b6971fd5f68f753ea33"
+  },
+  "libvpx": {
+    "plugins/gstvpx.dll": "00ce83a944ed4636c1afe51f5bb6aa275e021eec0a1183660f9c3479f0a4358a"
+  },
+  "openssl": {
+    "libcrypto-3-x64.dll": "95dcd94e8cae5ee606a93ebe7f9f6fc89fe6aace3329ed6d266f7a6f422589a3",
+    "libssl-3-x64.dll": "4fc94137914ba6aedaafdd70b1e8614e2376d52a29fed2c300a50e4566cca383"
+  },
+  "opus": {
+    "opus-0.dll": "2ed3a99bd764ea239d1d05bc2426760cae4c0320cedf0ba5c4a83b0d3e476e90"
+  },
+  "orc": {
+    "orc-0.4-0.dll": "5ff631a8a3117c112f7a82ecc02b24670444761445f6076ca5c5eb96fdae4caf"
+  },
+  "pcre2": {
+    "pcre2-8-0.dll": "a20dd98a455b5bd6600e2114bac68dd974540a0b29b107b39448d5a103df5866"
+  },
+  "proxy-libintl": {
+    "intl-8.dll": "1aff8185477a49b715e86e92b9d355f8b07b2050769f7093a2089af19cc0274c"
+  },
+  "zlib": {
+    "z-1.dll": "d8658da4c813cc6b616ad7bbe315c246929179ae5baa07ac8b76df89040b0fca"
+  }
+}

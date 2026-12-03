@@ -1,0 +1,181 @@
+{
+  "glib": {
+    "version": "2.82.4",
+    "files": {
+      "lib/libgio-2.0.0.dylib": "ad23449eb905aabfda2c7a30572ed82b855c05d023818c27c2dad8147f1f81c1",
+      "lib/libglib-2.0.0.dylib": "45216fb8a563f8ca47a1f77173d73b637d8f230d1b41a114f6fd0349e96980f4",
+      "lib/libgmodule-2.0.0.dylib": "0b9460fa2d36befc26f238360148f80ae100d61e74b1117b4b60af5665444a2b",
+      "lib/libgobject-2.0.0.dylib": "c866845c2319c335d83de03fe456d2f3dacab0bbed63aced4e826475328f213b"
+    },
+    "notices": {
+      "LGPL-2.0-or-later.txt": "b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c",
+      "README-LICENSE-INFO.txt": "1b0ef316ea0204d4920b2695796f34683d3338a07a4db4d8597402ee54e83df7"
+    }
+  },
+  "gst-plugins-bad-1.0": {
+    "version": "1.28.9",
+    "files": {
+      "lib/gstreamer-1.0/libgstdtls.dylib": "1277a638281a6e35514c72eddd512f5e3915c7bf3d8f264955d34fc24032d57c",
+      "lib/gstreamer-1.0/libgstsrtp.dylib": "143eeb7f301ec40b70e3e50bf9bcc79addd6b1d8fe34da4982d77d286200342c",
+      "lib/gstreamer-1.0/libgstwebrtc.dylib": "c1e629d822fa0f59762ff808d3776dfe5db36797b80263911e9931a4745bd125",
+      "lib/libgstsctp-1.0.0.dylib": "b126eb1c60bddda93449f81dc5aace170c98f5c5b9cd6405c56cc1d6a094febc",
+      "lib/libgstwebrtc-1.0.0.dylib": "c46dbebda057c02efb20040c538918215b97079cf5e5594ac20fa17a41a08493",
+      "lib/libgstwebrtcnice-1.0.0.dylib": "0e52eb43a84ba77b2bafb7a3b0f390c4396dcbdb2e6b33d987596f810d6e2434"
+    },
+    "notices": {
+      "LGPL-2.0-or-later.txt": "b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c",
+      "README-LICENSE-INFO.txt": "cc77d75df35ab070d2544e78502038912fe6b38b342995d3df9c1d376cfcae3c",
+      "ext_sctp_usrsctp_LICENSE.md": "fa53711b25af4b9a9b8dadfea3cb38166ec4b96760c8d62b284055554537d9ef"
+    }
+  },
+  "gst-plugins-base-1.0": {
+    "version": "1.28.9",
+    "files": {
+      "lib/gstreamer-1.0/libgstapp.dylib": "f3c093ad107388eff1ed77c0bd84ad611829cbf1f3ce4e7eb9cbf04a92a3f37b",
+      "lib/gstreamer-1.0/libgstaudioconvert.dylib": "9197222921d4b727c24a513f828fddf4bd0e4ec091d59a0ee9f074911c6ee120",
+      "lib/gstreamer-1.0/libgstaudioresample.dylib": "50fd138ed84d483feb4536d0efe17f0db6fbf05b92afaa6edf96aeea0bed3187",
+      "lib/gstreamer-1.0/libgstopus.dylib": "a44d646ae6da7140dbc2639151cad722c3244f087e007e05b6857e7c2ae26655",
+      "lib/gstreamer-1.0/libgstvideoconvertscale.dylib": "d62f55c7a068651df661a80ecf6c2e68fc21257436087a92997cfee572d99b5a",
+      "lib/libgstapp-1.0.0.dylib": "e15d7e80c64ece155a3a2715e4aa9bbb6ad3446190001483b541e3bd27231d92",
+      "lib/libgstaudio-1.0.0.dylib": "b6ec0f6a5afaf59909fb62274a1279f26a67a5fe906e720e8bf3161ad6317dd6",
+      "lib/libgstpbutils-1.0.0.dylib": "3020615a7734e1ec5d291dc2c96e23be8e54a40834e4661ec50e71f531858db5",
+      "lib/libgstrtp-1.0.0.dylib": "9b5db41d6f81a197286566206adffb08308e799250ad3c64c627e55558508c37",
+      "lib/libgstsdp-1.0.0.dylib": "57055852785e966eab4f4aa365edbf348cf047d76bc888b1e2e5c57f2d073a2f",
+      "lib/libgsttag-1.0.0.dylib": "bc5d1322dc6754bd840026e586fe3957e168881ef0b478b5d1f6e9969e71befd",
+      "lib/libgstvideo-1.0.0.dylib": "efdccbcca1f9c92085c6e17b55041882708aae45643de3f64580bcbd17645efb"
+    },
+    "notices": {
+      "LGPL-2.0-or-later.txt": "b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c",
+      "README-LICENSE-INFO.txt": "1b0ef316ea0204d4920b2695796f34683d3338a07a4db4d8597402ee54e83df7"
+    }
+  },
+  "gst-plugins-good-1.0": {
+    "version": "1.28.9",
+    "files": {
+      "lib/gstreamer-1.0/libgstrtp.dylib": "a8f049b61b1621bfbb8685470811584bce09ba6e2aacc6bcd626065ec002b17c",
+      "lib/gstreamer-1.0/libgstrtpmanager.dylib": "91e1487b3ff7dd5da30ea72ab24beaf11255fbed71b0ba4e81eb087d9e12b5d7",
+      "lib/gstreamer-1.0/libgstvpx.dylib": "cefaf117df7265c3be31d0cb05f530406d77c1feb9dde7eb8adbdfec0c85100a"
+    },
+    "notices": {
+      "GStreamer-plugins-good-COPYING.txt": "6095e9ffa777dd22839f7801aa845b31c9ed07f3d6bf8a26dc5d2dec8ccc0ef3"
+    }
+  },
+  "gstreamer-1.0": {
+    "version": "1.28.9",
+    "files": {
+      "lib/gstreamer-1.0/libgstcoreelements.dylib": "adb7f52e103eafccbf55bf02063f96d038fb2d0b4836cba652013c8528df94bb",
+      "lib/libgstbase-1.0.0.dylib": "6c032fd2457a8831a7fee8202aecd14d8ab49f4d73f91be0934cc285f72f628c",
+      "lib/libgstnet-1.0.0.dylib": "26e50160cea4c14cd08a4d16c432b71e8a4f6039a950785198a64b8716b96e97",
+      "lib/libgstreamer-1.0.0.dylib": "158ea229ef676af709416ec54a90e6e00936108864dae477fd67be3a43deca18",
+      "libexec/gstreamer-1.0/gst-plugin-scanner": "2de0c59d5c6fee9a6c4499a87eb0593f1b2464e0de6455903def57db545881ed"
+    },
+    "notices": {
+      "LGPL-2.0-or-later.txt": "b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c",
+      "README-LICENSE-INFO.txt": "1b0ef316ea0204d4920b2695796f34683d3338a07a4db4d8597402ee54e83df7"
+    }
+  },
+  "libffi": {
+    "version": "3.2.9999.5",
+    "files": {
+      "lib/libffi.7.dylib": "6a67ebd3fed59d5b363842f26d15af03a9480886dad724d8bba6b9c768296ced"
+    },
+    "notices": {
+      "LICENSE": "0f4d7a0bfb83c37465d42dc305f124189196cc0cc2cc8d6f8461103682aebbc5",
+      "README-LICENSE-INFO.txt": "7ac1e4ca33b090317a3866f1c49620a74f6ed94d52618f03abc48c280b40cc74"
+    }
+  },
+  "libnice": {
+    "version": "0.1.24",
+    "files": {
+      "lib/gstreamer-1.0/libgstnice.dylib": "36a60ac16a7b3b059f15c4b332c7105f574268333a51f6aad74a00c2cd2239cc",
+      "lib/libnice.10.dylib": "4ea6f4e187df7f4e50734ea31073f29bf4fc67e06b16a03394e29f8b9e0714b1"
+    },
+    "notices": {
+      "LGPL-2.1-or-later.txt": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+      "MPL-1.1.txt": "3b3c75ae6c663c4f93987647eb5463d33dc1602a1aded3ac479773f2c3928e3a",
+      "README-LICENSE-INFO.txt": "323a5be2b69271a324a3b535dab892fd426baca2dfbfba5fe65f98bf9fc9b52c"
+    }
+  },
+  "libsrtp": {
+    "version": "2.8.0",
+    "files": {
+      "lib/libsrtp2.1.dylib": "40398c803ba1d45050798411f826f0f0938f93f52be2dd5f9a2f5cfbf1fd8a96"
+    },
+    "notices": {
+      "LICENSE": "8e19d42a1eec9561f3f347253ddf2e385c55f392f025bb0fd41b88dbf38db5ae",
+      "README-LICENSE-INFO.txt": "7ac1e4ca33b090317a3866f1c49620a74f6ed94d52618f03abc48c280b40cc74"
+    }
+  },
+  "libvpx": {
+    "version": "v1.14.1",
+    "files": {
+      "lib/libvpx.9.dylib": "c5cd969552579110f5fd9d46efa120a26bd7f30462b74b16651310bc018e9b71"
+    },
+    "notices": {
+      "LICENSE": "8267348d5af1262c11d1a08de2f5afc77457755f1ac658627dd9acf71011d615",
+      "PATENTS": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c",
+      "README-LICENSE-INFO.txt": "9ca1baa7f321bb8a6bb417e8ce3194111b1dde362be819845cf18d788e3b0417"
+    }
+  },
+  "openssl": {
+    "version": "3.5.0",
+    "files": {
+      "lib/libcrypto.3.dylib": "44c1823db2508d3f33c95a9276532e41d96ac215bbd138011f3c1c3d1352a782",
+      "lib/libssl.3.dylib": "bb55f452670970b29dc39fb04587fd50d8b9744ed1d1365a2d7e9d18fabe09c7"
+    },
+    "notices": {
+      "Apache-2.0.txt": "eb7e9ab9690124c5c9f42bdc81383d886a3dede26345b6ed15bbad7caf81f7ea",
+      "README-LICENSE-INFO.txt": "2ec8c7b80d2143ae48f48e5a583b07616d756bab3628288c5f4f3547ad086e7a"
+    }
+  },
+  "opus": {
+    "version": "1.5.2",
+    "files": {
+      "lib/libopus.0.dylib": "bb49c6fee911f41873e370051ccfce5f1f3c348737536c304cfd017366b29403"
+    },
+    "notices": {
+      "COPYING": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
+      "README-LICENSE-INFO.txt": "31079dc29805c57b4fa213876b1febecc823c5177ae8f442e4e91b64bcc179c1"
+    }
+  },
+  "orc": {
+    "version": "0.4.42",
+    "files": {
+      "lib/liborc-0.4.0.dylib": "bda93208be068e6a14c015f11bd60df55e2d57b6ff7c627aaa343e060ecec451"
+    },
+    "notices": {
+      "COPYING": "4f5dabb1b44bb6fc5cd53820b1f103147ad61b395a57903991325bd1b85d97bf",
+      "README-LICENSE-INFO.txt": "31079dc29805c57b4fa213876b1febecc823c5177ae8f442e4e91b64bcc179c1"
+    }
+  },
+  "pcre2": {
+    "version": "10.42",
+    "files": {
+      "lib/libpcre2-8.0.dylib": "12e17ba025eeb3bab631ef32d87ee18e48088fff157589fdbd57f5dc099b1d2a"
+    },
+    "notices": {
+      "LICENCE": "87d884eceb7fc54611470ce9f74280d28612b0c877adfc767e9676892a638987",
+      "README-LICENSE-INFO.txt": "1bf7a56504fe859fd22d303b26364e19f4b830c3739025f7d262e4eda677db1b"
+    }
+  },
+  "proxy-libintl": {
+    "version": "0.5",
+    "files": {
+      "lib/libintl.8.dylib": "568e7f43ec7f9edaea5cba94d30fea4f84f09fccd8ecbd670a9ca437fc92c40a"
+    },
+    "notices": {
+      "LGPL-2.0-or-later.txt": "b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c",
+      "README-LICENSE-INFO.txt": "1b0ef316ea0204d4920b2695796f34683d3338a07a4db4d8597402ee54e83df7"
+    }
+  },
+  "zlib": {
+    "version": "1.3.1",
+    "files": {
+      "lib/libz.1.dylib": "bb7004c6c82e3b01656e70591b866ab3cde835249287ff11d06c35e5e3a2dd31"
+    },
+    "notices": {
+      "README": "d106dcdb2a0b3087cb3a2380b9f00a0bbadc7eb835cd80408f94a2d78d69727d",
+      "README-LICENSE-INFO.txt": "9f74ad178e7fc29c452876b139dfca84ee1ee0442f31065b0c439ea24bed4a2c"
+    }
+  }
+}
