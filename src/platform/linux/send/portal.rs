@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 
 use futures_util::StreamExt;
 use gstreamer::{self as gst, prelude::*};
@@ -178,6 +178,23 @@ impl Drop for Session {
     }
 }
 
+pub(super) fn video_source(
+    fd: RawFd,
+    node: u32,
+    serial: Option<u64>,
+) -> Result<gst::Element, Error> {
+    let builder = gst::ElementFactory::make("pipewiresrc").property("fd", fd);
+    let builder = match serial {
+        Some(serial) => builder.property("target-object", serial.to_string()),
+        None => builder.property("path", node.to_string()),
+    };
+    let source = super::build_pipewire_source(builder)?;
+    if source.has_property("keepalive-time") {
+        source.set_property("keepalive-time", 500i32);
+    }
+    Ok(source)
+}
+
 pub(super) async fn capture(
     parent: &str,
     kind: SourceKind,
@@ -239,18 +256,11 @@ pub(super) async fn capture(
     let remote: OwnedFd = cast
         .call("OpenPipeWireRemote", &(&handle, Options::new()))
         .await?;
-    let mut builder = gst::ElementFactory::make("pipewiresrc")
-        .property("fd", remote.as_raw_fd())
-        .property("provide-clock", false)
-        .property("do-timestamp", true);
-    builder = match props.get("pipewire-serial") {
-        Some(serial) => builder.property("target-object", u64::try_from(serial)?.to_string()),
-        None => builder.property("path", node.to_string()),
-    };
-    let source = builder.build()?;
-    if source.has_property("keepalive-time") {
-        source.set_property("keepalive-time", 500i32);
-    }
+    let serial = props
+        .get("pipewire-serial")
+        .map(u64::try_from)
+        .transpose()?;
+    let source = video_source(remote.as_raw_fd(), *node, serial)?;
     let mut caps = gst::Caps::builder("video/x-raw");
     if kind == SourceKind::Extend {
         // Mutter creates the virtual output at the consumer's negotiated size.

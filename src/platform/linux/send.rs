@@ -39,18 +39,41 @@ fn output_sink() -> Option<String> {
     })
 }
 
-fn monitor_audio() -> Result<gst::Element, Error> {
-    let sink = output_sink().ok_or("No default PipeWire output is available")?;
+fn build_pipewire_source(
+    builder: gst::element_factory::ElementBuilder<'_>,
+) -> Result<gst::Element, Error> {
+    let source = builder.property("do-timestamp", true).build()?;
+    source.unset_element_flags(gst::ElementFlags::PROVIDE_CLOCK);
+    Ok(source)
+}
+
+fn monitor_audio(sink: &str) -> Result<gst::Element, Error> {
     let properties = gst::Structure::builder("properties")
         .field("stream.capture.sink", "true")
         .field("node.dont-fallback", "true")
         .build();
-    Ok(gst::ElementFactory::make("pipewiresrc")
-        .property("target-object", sink)
-        .property("stream-properties", properties)
-        .property("provide-clock", false)
-        .property("do-timestamp", true)
-        .build()?)
+    build_pipewire_source(
+        gst::ElementFactory::make("pipewiresrc")
+            .property("target-object", sink)
+            .property("stream-properties", properties),
+    )
+}
+
+pub(crate) fn check_media() -> Result<(), Error> {
+    for source in [
+        monitor_audio("softscreen-check")?,
+        portal::video_source(-1, 0, None)?,
+        portal::video_source(-1, 0, Some(0))?,
+    ] {
+        if source
+            .element_flags()
+            .contains(gst::ElementFlags::PROVIDE_CLOCK)
+            || !source.property::<bool>("do-timestamp")
+        {
+            return Err("PipeWire capture must use pipeline timestamps".into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn capabilities() -> Result<Capabilities, Error> {
@@ -96,7 +119,12 @@ pub(crate) async fn open(
     audio: bool,
 ) -> Result<Capture, Error> {
     gst::init()?;
-    let audio = audio.then(monitor_audio).transpose()?;
+    let audio = audio
+        .then(|| {
+            let sink = output_sink().ok_or("No default PipeWire output is available")?;
+            monitor_audio(&sink)
+        })
+        .transpose()?;
     if portal::source_types().await? & source_bit(kind) != 0 {
         let result = portal::capture(&parent_window(&window), kind, audio.clone()).await;
         match result {

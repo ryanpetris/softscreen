@@ -151,7 +151,7 @@ pub fn initialize() -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub fn check_media() -> Result<()> {
     initialize()?;
     let sender = [

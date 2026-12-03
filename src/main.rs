@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("softscreen {version}");
             return Ok(());
         }
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if arg == "--check-media" && args.next().is_none() {
             #[cfg(target_os = "windows")]
             attach_parent_console(STD_OUTPUT_HANDLE);

@@ -32,6 +32,8 @@ Native packages install `softscreen` on your `PATH`, add an application menu ent
   sudo pacman -U softscreen-*-x86_64.pkg.tar.zst
   ```
 
+  If pacman asks for a Vulkan driver, select the provider for your GPU. Select `vulkan-swrast` for software rendering.
+
 - **Ubuntu 26.04 (`resolute`)**:
 
   ```sh
@@ -69,7 +71,7 @@ cd softscreen-<version>-linux-amd64
 
 Softscreen on Linux requires:
 
-- **Display and graphics**: A graphical session with a Vulkan-capable GPU driver supporting low-latency mailbox presentation (install your GPU vendor's Vulkan driver if required).
+- **Display and graphics**: A graphical session and a Vulkan driver that supports low-latency mailbox presentation.
 - **Screen capture on Wayland**: A running PipeWire server and a ScreenCast portal backend for your desktop environment (for example, `xdg-desktop-portal-gnome` on GNOME).
 - **Screen capture on X11**: Softscreen can capture existing screens and windows directly when a portal does not provide them. Install the optional `zenity` package for the X11 screen and window chooser dialogs.
 - **System libraries** (for the portable archive; distribution packages install these automatically): Vulkan loader (`libvulkan`), Wayland client (`libwayland-client`), `libxkbcommon`, PipeWire (`libpipewire-0.3`), ALSA (`libasound`), and GStreamer's `base`, `good`, `bad`, `nice`, and `pipewire` plugins.

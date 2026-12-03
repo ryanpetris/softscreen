@@ -245,5 +245,6 @@ Each `check-package-*` recipe installs or extracts the built artifact in a fresh
 - Complete file list, file permissions, and desktop entry metadata.
 - Third-party dependency inventory (`dependencies.json`), bundled notices, and SHA-256 hashes.
 - Expected Linux x86-64 binary linkage, loadable runtime libraries, and required GStreamer plugins.
+- Headless creation of the media elements and PipeWire capture sources by the packaged executable.
 - `softscreen --version` output matching `SOFTSCREEN_VERSION`.
 - Clean uninstall with no leftover packaged files.

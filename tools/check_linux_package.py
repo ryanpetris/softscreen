@@ -71,6 +71,7 @@ def check(kind, version):
                     "libpipewire-0.3.so.0", "libasound.so.2"):
         ctypes.CDLL(library)
     check_gstreamer.check()
+    run(str(binary), "--check-media")
     if run(str(binary), "--version") != f"softscreen {version}":
         raise ValueError("The executable version does not match the release")
     print(f"Checked {kind}: softscreen {version}, {len(listed)} files, and runtime libraries")

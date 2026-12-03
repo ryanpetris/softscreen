@@ -6,15 +6,15 @@ arch=(x86_64)
 url=${SOFTSCREEN_HOMEPAGE:-https://github.com/ryanpetris/softscreen}
 license=(MIT)
 depends=('glibc>=2.43' libgcc vulkan-icd-loader vulkan-driver wayland libxkbcommon
-         libpipewire alsa-lib hicolor-icon-theme
+         libpipewire alsa-lib hicolor-icon-theme glib2 gstreamer
+         gst-plugins-base-libs gst-plugins-bad-libs
          gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugin-pipewire libnice)
 optdepends=('libx11: X11 display support'
+            'libxcb: X11 display support'
             'libxcursor: X11 display support'
             'libxi: X11 display support'
             'libxkbcommon-x11: X11 display support'
-            'pipewire-audio: audio playback'
-            'wireplumber: PipeWire session management'
-            'xdg-desktop-portal: desktop screen and file pickers'
+            'xdg-desktop-portal: Wayland screen capture with a ScreenCast backend'
             'zenity: X11 pickers without a desktop portal')
 options=(!strip !debug)
 source=("softscreen-$pkgver-linux-amd64.tar.gz")

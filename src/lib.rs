@@ -5,7 +5,7 @@ mod discovery;
 mod icon;
 mod identity;
 mod media;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub use media::check_media;
 #[cfg(target_os = "windows")]
 pub use media::initialize as initialize_media;
