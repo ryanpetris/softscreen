@@ -168,8 +168,10 @@ pub enum Event {
     Yielded(bool),
     #[cfg(target_os = "linux")]
     Encoded(crate::platform::clipboard::Encoded),
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     Encoded(u64, Vec<u8>),
+    #[cfg(target_os = "windows")]
+    FrameCopied(u64),
 }
 
 /// The latest report from the Android cast service.

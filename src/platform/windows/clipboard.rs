@@ -1,35 +1,55 @@
 use std::error::Error;
-use std::io::Cursor;
-use std::mem::size_of;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND};
-use windows::Win32::Graphics::Gdi::{BI_BITFIELDS, BITMAPV5HEADER, LCS_GM_IMAGES};
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::CF_DIBV5;
-use windows::Win32::UI::ColorSystem::LCS_sRGB;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
-};
-use windows::core::{PCWSTR, w};
+use arboard::ImageData;
 use winit::event_loop::{EventLoopProxy, OwnedDisplayHandle};
 
 use crate::capture::Event;
 use crate::render::Snapshot;
 
+enum Copy {
+    Frame(Snapshot),
+    Text(Arc<str>),
+}
+
+impl Copy {
+    fn write(
+        self,
+        system: &mut arboard::Clipboard,
+        pending: &AtomicUsize,
+        stopping: &AtomicBool,
+    ) -> Result<Option<u64>, Box<dyn Error>> {
+        match self {
+            Self::Text(text) => {
+                system.set_text(text.as_ref())?;
+                Ok(None)
+            }
+            Self::Frame(frame) => {
+                if stopping.load(Ordering::Relaxed) || pending.load(Ordering::Acquire) > 1 {
+                    return Ok(None);
+                }
+                let bytes = frame.read_rgba(stopping)?;
+                if stopping.load(Ordering::Relaxed) || pending.load(Ordering::Acquire) > 1 {
+                    return Ok(None);
+                }
+                system.set_image(ImageData {
+                    width: frame.width as usize,
+                    height: frame.height as usize,
+                    bytes: bytes.into(),
+                })?;
+                Ok(Some(frame.revision))
+            }
+        }
+    }
+}
+
 pub struct Clipboard {
-    owner: HWND,
-    jobs: Sender<Snapshot>,
+    jobs: Sender<Copy>,
+    pending: Arc<AtomicUsize>,
     stopping: Arc<AtomicBool>,
-    copied: bool,
 }
 
 impl Clipboard {
@@ -37,160 +57,90 @@ impl Clipboard {
         _: OwnedDisplayHandle,
         proxy: EventLoopProxy<Event>,
     ) -> Result<(Self, JoinHandle<()>), Box<dyn Error>> {
-        // The clipboard needs an owner even before winit creates the main window.
-        let owner = unsafe {
-            let module = GetModuleHandleW(PCWSTR::null())?;
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                WINDOW_STYLE::default(),
-                0,
-                0,
-                0,
-                0,
-                Some(HWND_MESSAGE),
-                None,
-                Some(HINSTANCE(module.0)),
-                None,
-            )?
-        };
-        let (jobs, requests) = mpsc::channel::<Snapshot>();
+        let mut system = arboard::Clipboard::new()?;
+        let (jobs, requests) = mpsc::channel::<Copy>();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let stopping = Arc::new(AtomicBool::new(false));
         let clipboard = Self {
-            owner,
             jobs,
-            stopping: Arc::new(AtomicBool::new(false)),
-            copied: false,
+            pending: Arc::clone(&pending),
+            stopping: Arc::clone(&stopping),
         };
-        let stopping = Arc::clone(&clipboard.stopping);
         let worker = thread::Builder::new()
             .name("clipboard".into())
             .spawn(move || {
-                while let Ok(snapshot) = requests.recv() {
-                    if stopping.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let revision = snapshot.revision;
-                    match snapshot.encode_png(&stopping).and_then(dib) {
-                        Ok(bytes) => {
-                            if proxy.send_event(Event::Encoded(revision, bytes)).is_err() {
-                                break;
-                            }
+                for copy in requests {
+                    let result = copy.write(&mut system, &pending, &stopping);
+                    pending.fetch_sub(1, Ordering::Release);
+                    match result {
+                        Ok(Some(revision)) => {
+                            let _ = proxy.send_event(Event::FrameCopied(revision));
                         }
-                        Err(error) => eprintln!("Cannot copy the frame: {error}"),
+                        Ok(None) => (),
+                        Err(error) => eprintln!("Cannot copy to the clipboard: {error}"),
                     }
                 }
             })?;
         Ok((clipboard, worker))
     }
 
-    pub fn copy(&self, snapshot: Snapshot) {
-        if self.jobs.send(snapshot).is_err() {
-            eprintln!("Cannot copy the frame: clipboard worker is unavailable");
+    fn submit(&self, copy: Copy) {
+        self.pending.fetch_add(1, Ordering::Release);
+        if self.jobs.send(copy).is_err() {
+            self.pending.fetch_sub(1, Ordering::Release);
+            eprintln!("Cannot copy: clipboard worker is unavailable");
         }
     }
 
-    pub fn publish(&mut self, dib: Vec<u8>) -> Result<(), Box<dyn Error>> {
-        let memory = ClipboardMemory::new(&dib)?;
-        let mut opened = unsafe { OpenClipboard(Some(self.owner)) };
-        for _ in 0..4 {
-            if opened.is_ok() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-            opened = unsafe { OpenClipboard(Some(self.owner)) };
-        }
-        opened?;
-        let result = unsafe {
-            EmptyClipboard()
-                .and_then(|()| SetClipboardData(u32::from(CF_DIBV5.0), Some(HANDLE(memory.0.0))))
-        };
-        if result.is_ok() {
-            // The system owns the allocation after SetClipboardData succeeds.
-            std::mem::forget(memory);
-        }
-        let closed = unsafe { CloseClipboard() };
-        result?;
-        closed?;
-        self.copied = true;
-        Ok(())
+    pub fn copy(&self, frame: Snapshot) {
+        self.submit(Copy::Frame(frame));
     }
 
-    pub fn dispatch(&mut self) -> bool {
-        std::mem::take(&mut self.copied)
+    /// Lets egui write text immediately when idle. During a copy the same worker
+    /// writes the text after any clipboard operation already in progress.
+    pub fn queue_text(&self, text: &mut String) -> Option<Weak<str>> {
+        if self.pending.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let text: Arc<str> = std::mem::take(text).into();
+        let pending = Arc::downgrade(&text);
+        self.submit(Copy::Text(text));
+        Some(pending)
     }
 }
 
 impl Drop for Clipboard {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Relaxed);
-        let _ = unsafe { DestroyWindow(self.owner) };
     }
 }
 
-struct ClipboardMemory(HGLOBAL);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl ClipboardMemory {
-    fn new(bytes: &[u8]) -> windows::core::Result<Self> {
-        unsafe {
-            let memory = Self(GlobalAlloc(GMEM_MOVEABLE, bytes.len())?);
-            let data = GlobalLock(memory.0).cast::<u8>();
-            if data.is_null() {
-                return Err(windows::core::Error::from_thread());
-            }
-            data.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-            let _ = GlobalUnlock(memory.0);
-            Ok(memory)
-        }
-    }
-}
+    #[test]
+    fn native_text_copy_waits_only_for_outstanding_writes() {
+        let (jobs, requests) = mpsc::channel();
+        let clipboard = Clipboard {
+            jobs,
+            pending: Default::default(),
+            stopping: Default::default(),
+        };
+        let mut text = String::from("selection");
+        assert!(clipboard.queue_text(&mut text).is_none());
+        assert_eq!(text, "selection");
+        assert!(requests.try_recv().is_err());
 
-impl Drop for ClipboardMemory {
-    fn drop(&mut self) {
-        let _ = unsafe { GlobalFree(Some(self.0)) };
+        clipboard.submit(Copy::Text("previous".into()));
+        let _in_flight = requests.recv().unwrap();
+        let pending = clipboard.queue_text(&mut text).unwrap();
+        assert_eq!(pending.upgrade().as_deref(), Some("selection"));
+        drop(clipboard);
+        let copy = requests.recv().unwrap();
+        assert!(matches!(&copy, Copy::Text(text) if &**text == "selection"));
+        drop(copy);
+        assert!(pending.upgrade().is_none());
+        assert!(requests.recv().is_err());
     }
-}
-
-fn dib(png: Vec<u8>) -> Result<Vec<u8>, Box<dyn Error>> {
-    const HEADER: usize = size_of::<BITMAPV5HEADER>();
-    let mut png = png::Decoder::new(Cursor::new(png)).read_info()?;
-    let size = png
-        .output_buffer_size()
-        .ok_or("Clipboard image is too large")?;
-    let mut bytes = vec![0; HEADER + size];
-    let pixels = &mut bytes[HEADER..];
-    let info = png.next_frame(pixels)?;
-    let (top, bottom) = pixels.split_at_mut(info.line_size * (info.height as usize / 2));
-    for (first, last) in top
-        .chunks_exact_mut(info.line_size)
-        .zip(bottom.chunks_exact_mut(info.line_size).rev())
-    {
-        first.swap_with_slice(last);
-    }
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let header = BITMAPV5HEADER {
-        bV5Size: HEADER as u32,
-        bV5Width: info.width.try_into()?,
-        bV5Height: info.height.try_into()?,
-        bV5Planes: 1,
-        bV5BitCount: 32,
-        bV5Compression: BI_BITFIELDS,
-        bV5SizeImage: size.try_into()?,
-        bV5RedMask: 0x00ff0000,
-        bV5GreenMask: 0x0000ff00,
-        bV5BlueMask: 0x000000ff,
-        bV5AlphaMask: 0xff000000,
-        bV5CSType: LCS_sRGB.0 as u32,
-        bV5Intent: LCS_GM_IMAGES as u32,
-        ..Default::default()
-    };
-    unsafe {
-        bytes
-            .as_mut_ptr()
-            .cast::<BITMAPV5HEADER>()
-            .write_unaligned(header)
-    };
-    Ok(bytes)
 }

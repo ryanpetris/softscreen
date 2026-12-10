@@ -83,6 +83,7 @@ x11rb = { version = "0.13", features = ["composite", "randr"] }
 zbus = "6.5"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 # DirectX 12 covers machines without a Vulkan driver.
 wgpu = { version = "30", default-features = false, features = ["vulkan", "dx12"] }
 windows = { version = "0.62", features = [
@@ -97,14 +98,11 @@ windows = { version = "0.62", features = [
     "Win32_NetworkManagement_Dns",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
-    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
-    "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Power",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
-    "Win32_UI_ColorSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

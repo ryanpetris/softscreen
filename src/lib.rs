@@ -48,6 +48,7 @@ pub(crate) const DEFAULT_PORT: u16 = 62374;
 /// The deadline an otherwise idle loop waits for. Winit runs no callback after
 /// a wake that carries only clipboard events unless a deadline is set, and a
 /// paste request from another program is such a wake.
+#[cfg(not(target_os = "windows"))]
 const IDLE: Duration = Duration::from_secs(3600);
 const ASSIGNMENT_REFRESH: Duration = Duration::from_secs(1);
 
@@ -174,7 +175,13 @@ impl<T> ApplicationHandler<Event> for App<T> {
                 if hidden {
                     let empty = Mutex::new(Inbox::default());
                     for _ in 0..3 {
-                        self.redraw_at = renderer.draw(&empty, &mut self.ui, &self.audio);
+                        self.redraw_at = renderer.draw(
+                            &empty,
+                            &mut self.ui,
+                            &self.audio,
+                            #[cfg(target_os = "windows")]
+                            self.clipboard.as_ref(),
+                        );
                         if renderer.presented {
                             break;
                         }
@@ -263,7 +270,16 @@ impl<T> ApplicationHandler<Event> for App<T> {
                 }
                 false
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "windows")]
+            Event::FrameCopied(revision) => {
+                if revision == ui.clipboard_revision {
+                    ui.copied();
+                    true
+                } else {
+                    false
+                }
+            }
+            #[cfg(any(target_os = "macos", target_os = "android"))]
             Event::Encoded(revision, png) => {
                 if revision == ui.clipboard_revision
                     && let Some(clipboard) = &mut self.clipboard
@@ -460,7 +476,16 @@ impl<T> ApplicationHandler<Event> for App<T> {
                 .egui_ctx()
                 .memory(|memory| memory.top_modal_layer().is_some())
         {
-            redraw |= renderer.window_event(&event);
+            redraw |= renderer.window_event(
+                &event,
+                #[cfg(target_os = "windows")]
+                self.modifiers,
+                #[cfg(target_os = "windows")]
+                |renderer| {
+                    renderer.handle_input(ui, &self.audio, self.clipboard.as_ref());
+                    copy_frame(ui, renderer, self.clipboard.as_mut());
+                },
+            );
             #[cfg(target_os = "linux")]
             if ui.frame_clipboard && ui.role() == ui::Role::Receive && activates(&event) {
                 renderer.handle_input(ui, &self.audio);
@@ -514,7 +539,13 @@ impl<T> ApplicationHandler<Event> for App<T> {
                     ui.set_nearby(nearby, own);
                 }
                 self.redraw_at = renderer
-                    .draw(&self.inbox, ui, &self.audio)
+                    .draw(
+                        &self.inbox,
+                        ui,
+                        &self.audio,
+                        #[cfg(target_os = "windows")]
+                        self.clipboard.as_ref(),
+                    )
                     .into_iter()
                     .chain(assignment_check)
                     .min();
@@ -542,27 +573,28 @@ impl<T> ApplicationHandler<Event> for App<T> {
             self.redraw_at = None;
             renderer.window.request_redraw();
         }
-        let Some(clipboard) = &mut self.clipboard else {
-            event_loop.set_control_flow(
-                self.redraw_at
-                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
-            );
-            return;
-        };
-        #[cfg(target_os = "linux")]
-        let copied = clipboard.dispatch(self.ui.clipboard_revision);
-        #[cfg(not(target_os = "linux"))]
-        let copied = clipboard.dispatch();
-        if copied {
-            self.ui.copied();
-            if !self.occluded
-                && let Some(renderer) = &self.renderer
-            {
-                renderer.window.request_redraw();
+        #[cfg(not(target_os = "windows"))]
+        if let Some(clipboard) = &mut self.clipboard {
+            #[cfg(target_os = "linux")]
+            let copied = clipboard.dispatch(self.ui.clipboard_revision);
+            #[cfg(not(target_os = "linux"))]
+            let copied = clipboard.dispatch();
+            if copied {
+                self.ui.copied();
+                if !self.occluded
+                    && let Some(renderer) = &self.renderer
+                {
+                    renderer.window.request_redraw();
+                }
             }
+            let wake = self.redraw_at.unwrap_or_else(|| Instant::now() + IDLE);
+            event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+            return;
         }
-        let wake = self.redraw_at.unwrap_or_else(|| Instant::now() + IDLE);
-        event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+        event_loop.set_control_flow(
+            self.redraw_at
+                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+        );
     }
 
     /// Quitting from the macOS app menu, the Dock, or logout ends the

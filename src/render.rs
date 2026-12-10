@@ -30,6 +30,55 @@ const ORIENTATION_OFFSET: u64 = 32;
 const CROP_OFFSET: u64 = ORIENTATION_OFFSET + 16;
 const FULL_CROP: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
+#[cfg(any(target_os = "windows", test))]
+fn pending_paste_key(
+    logical: &winit::keyboard::Key,
+    physical: winit::keyboard::PhysicalKey,
+    modifiers: winit::keyboard::ModifiersState,
+) -> bool {
+    use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+
+    // egui-winit falls back to the physical key on non-Latin layouts.
+    let key = match logical.as_ref() {
+        Key::Named(NamedKey::Paste) => Some(egui::Key::Paste),
+        Key::Named(NamedKey::Insert) => Some(egui::Key::Insert),
+        Key::Named(_) => return false,
+        Key::Character(text) => egui::Key::from_name(text),
+        _ => None,
+    }
+    .or(match physical {
+        PhysicalKey::Code(KeyCode::KeyV) => Some(egui::Key::V),
+        PhysicalKey::Code(KeyCode::Insert) => Some(egui::Key::Insert),
+        PhysicalKey::Code(KeyCode::Paste) => Some(egui::Key::Paste),
+        _ => None,
+    });
+    match key {
+        Some(egui::Key::V) => {
+            modifiers.control_key() && !modifiers.alt_key() && !modifiers.shift_key()
+        }
+        Some(egui::Key::Insert) => modifiers.shift_key() && !modifiers.control_key(),
+        Some(egui::Key::Paste) => true,
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn dispatch_paste<T>(
+    state: &mut T,
+    input: fn(&T) -> &egui::RawInput,
+    process_input: impl FnOnce(&mut T),
+    paste: impl FnOnce(&mut T) -> bool,
+) -> bool {
+    if input(state)
+        .events
+        .iter()
+        .any(|event| matches!(event, egui::Event::Copy | egui::Event::Cut))
+    {
+        process_input(state);
+    }
+    paste(state)
+}
+
 pub struct Renderer {
     pub window: Arc<Window>,
     instance: Instance,
@@ -37,6 +86,8 @@ pub struct Renderer {
     config: SurfaceConfiguration,
     drawable: bool,
     copy_frame_if_empty: bool,
+    #[cfg(target_os = "windows")]
+    pending_text: Option<std::sync::Weak<str>>,
     unpainted: bool,
     #[cfg(target_os = "linux")]
     pointer_touch: Option<u64>,
@@ -121,7 +172,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn encode_png(self, stop: &AtomicBool) -> Result<Vec<u8>, Box<dyn Error>> {
+    pub fn read_rgba(&self, stop: &AtomicBool) -> Result<Vec<u8>, Box<dyn Error>> {
         let slice = self.buffer.slice(..);
         let (mapped, map_result) = mpsc::channel();
         slice.map_async(MapMode::Read, move |result| {
@@ -150,6 +201,12 @@ impl Snapshot {
                 pixel.swap(0, 2);
             }
         }
+        Ok(bytes)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn encode_png(self, stop: &AtomicBool) -> Result<Vec<u8>, Box<dyn Error>> {
+        let bytes = self.read_rgba(stop)?;
         let mut png = Vec::new();
         let mut encoder = png::Encoder::new(&mut png, self.width, self.height);
         encoder.set_color(png::ColorType::Rgba);
@@ -509,6 +566,8 @@ impl Renderer {
             config,
             drawable: false,
             copy_frame_if_empty: false,
+            #[cfg(target_os = "windows")]
+            pending_text: None,
             unpainted: false,
             #[cfg(target_os = "linux")]
             pointer_touch: None,
@@ -571,6 +630,14 @@ impl Renderer {
     }
 
     pub fn paste_text(&mut self) -> Result<String, platform::casting::Error> {
+        #[cfg(target_os = "windows")]
+        if let Some(text) = self
+            .pending_text
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            return Ok(text.to_string());
+        }
         platform::paste_text(&mut self.egui)
     }
 
@@ -585,7 +652,12 @@ impl Renderer {
     }
 
     /// Passes an event to egui and returns whether egui wants a redraw.
-    pub fn window_event(&mut self, event: &WindowEvent) -> bool {
+    pub fn window_event(
+        &mut self,
+        event: &WindowEvent,
+        #[cfg(target_os = "windows")] modifiers: winit::keyboard::ModifiersState,
+        #[cfg(target_os = "windows")] process_input: impl FnOnce(&mut Self),
+    ) -> bool {
         #[cfg(target_os = "linux")]
         match event {
             WindowEvent::Touch(touch) => match touch.phase {
@@ -602,6 +674,36 @@ impl Renderer {
             // A mouse leave can follow the touch that replaced the pointer.
             WindowEvent::CursorLeft { .. } if self.pointer_touch.is_some() => return false,
             _ => {}
+        }
+        #[cfg(target_os = "windows")]
+        if let WindowEvent::KeyboardInput { event: key, .. } = event
+            && key.state.is_pressed()
+            && pending_paste_key(&key.logical_key, key.physical_key, modifiers)
+        {
+            return dispatch_paste(
+                self,
+                |renderer| renderer.egui.egui_input(),
+                process_input,
+                |renderer| renderer.paste(event),
+            );
+        }
+        self.egui.on_window_event(&self.window, event).repaint
+    }
+
+    #[cfg(target_os = "windows")]
+    fn paste(&mut self, event: &WindowEvent) -> bool {
+        if let Some(text) = self
+            .pending_text
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            if !text.is_empty() {
+                self.egui
+                    .egui_input_mut()
+                    .events
+                    .push(egui::Event::Paste(text.replace("\r\n", "\n")));
+            }
+            return true;
         }
         self.egui.on_window_event(&self.window, event).repaint
     }
@@ -642,15 +744,26 @@ impl Renderer {
         self.last_frame = None;
     }
 
-    // Wayland needs the copy gesture while the receiver still has focus,
-    // including when presentation is waiting for a surface.
-    #[cfg(target_os = "linux")]
-    pub fn handle_input(&mut self, ui: &mut Ui, audio: &Audio) {
+    // Applies pending input and its clipboard commands without presenting a frame.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub fn handle_input(
+        &mut self,
+        ui: &mut Ui,
+        audio: &Audio,
+        #[cfg(target_os = "windows")] clipboard: Option<&platform::clipboard::Clipboard>,
+    ) {
         if !self.drawable {
             return;
         }
         let input = self.egui.take_egui_input(&self.window);
-        let mut output = self.run_ui(input, ui, audio, &self.screen());
+        let mut output = self.run_ui(
+            input,
+            ui,
+            audio,
+            &self.screen(),
+            #[cfg(target_os = "windows")]
+            clipboard,
+        );
         for id in output.textures_delta.free.drain() {
             self.overlay.free_texture(&id);
         }
@@ -663,6 +776,7 @@ impl Renderer {
         ui: &mut Ui,
         audio: &Audio,
         screen: &ScreenDescriptor,
+        #[cfg(target_os = "windows")] clipboard: Option<&platform::clipboard::Clipboard>,
     ) -> egui::FullOutput {
         let mode = self.video.as_ref().map(|video| video.format);
         let mut output = self.egui.egui_ctx().run_ui(input, |root| {
@@ -677,6 +791,19 @@ impl Renderer {
             ui.copy = Some(CopyInput::Shortcut);
         }
         self.copy_frame_if_empty = false;
+        #[cfg(target_os = "windows")]
+        if let Some(clipboard) = clipboard {
+            output.platform_output.commands.retain_mut(|command| {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    if text.is_empty() {
+                        ui.clipboard_revision = ui.clipboard_revision.wrapping_add(1);
+                    }
+                    self.pending_text = clipboard.queue_text(text);
+                    return self.pending_text.is_none();
+                }
+                true
+            });
+        }
         #[cfg(target_os = "android")]
         for command in &output.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command
@@ -723,7 +850,13 @@ impl Renderer {
 
     /// Draws the latest frame and the interface, and returns when the
     /// interface needs the next redraw if no frame arrives first.
-    pub fn draw(&mut self, inbox: &Mutex<Inbox>, ui: &mut Ui, audio: &Audio) -> Option<Instant> {
+    pub fn draw(
+        &mut self,
+        inbox: &Mutex<Inbox>,
+        ui: &mut Ui,
+        audio: &Audio,
+        #[cfg(target_os = "windows")] clipboard: Option<&platform::clipboard::Clipboard>,
+    ) -> Option<Instant> {
         if !self.drawable {
             return None;
         }
@@ -799,7 +932,14 @@ impl Renderer {
         let unpainted = std::mem::take(&mut self.unpainted);
         if self.video.is_none() || ui.visible(&self.window) || !input.events.is_empty() || unpainted
         {
-            let mut output = self.run_ui(input, ui, audio, &screen);
+            let mut output = self.run_ui(
+                input,
+                ui,
+                audio,
+                &screen,
+                #[cfg(target_os = "windows")]
+                clipboard,
+            );
             repaint = output
                 .viewport_output
                 .get(&egui::ViewportId::ROOT)
@@ -1107,6 +1247,99 @@ mod tests {
     use std::sync::Mutex;
     use wgpu::CurrentSurfaceTexture;
     use wgpu::{CompositeAlphaMode, SurfaceCapabilities, TextureFormat};
+
+    #[test]
+    fn pending_text_uses_windows_paste_shortcuts() {
+        use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey};
+        let paste =
+            |key, code: KeyCode, modifiers| super::pending_paste_key(&key, code.into(), modifiers);
+        let v = Key::Character("v".into());
+        let insert = Key::Named(NamedKey::Insert);
+        assert!(paste(v.clone(), KeyCode::KeyV, ModifiersState::CONTROL));
+        assert!(!paste(v, KeyCode::KeyV, ModifiersState::empty()));
+        assert!(paste(
+            insert.clone(),
+            KeyCode::Insert,
+            ModifiersState::SHIFT
+        ));
+        assert!(!paste(
+            insert,
+            KeyCode::Insert,
+            ModifiersState::CONTROL | ModifiersState::SHIFT
+        ));
+        assert!(paste(
+            Key::Named(NamedKey::Paste),
+            KeyCode::Paste,
+            ModifiersState::empty()
+        ));
+        assert!(paste(
+            Key::Character("\u{043c}".into()),
+            KeyCode::KeyV,
+            ModifiersState::CONTROL
+        ));
+    }
+
+    #[test]
+    fn paste_after_queued_copy_uses_selection() {
+        paste_after_queued_write(egui::Event::Copy);
+    }
+
+    #[test]
+    fn paste_after_queued_cut_uses_selection() {
+        paste_after_queued_write(egui::Event::Cut);
+    }
+
+    fn paste_after_queued_write(write: egui::Event) {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("text");
+        struct Editor {
+            input: egui::RawInput,
+            contents: String,
+            clipboard: String,
+        }
+        let mut editor = Editor {
+            input: Default::default(),
+            contents: String::from("selected"),
+            clipboard: String::from("stale"),
+        };
+        let pass = |editor: &mut Editor| {
+            let mut output = ctx.run_ui(editor.input.take(), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut editor.contents).id(id));
+            });
+            for command in output.platform_output.commands.drain(..) {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    editor.clipboard = text;
+                }
+            }
+            output.drop_without_applying_deltas();
+        };
+        pass(&mut editor);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        let mut state = egui::text_edit::TextEditState::load(&ctx, id).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::default(),
+                egui::text::CCursor::end_of_str(&editor.contents),
+            )));
+        state.store(&ctx, id);
+
+        editor.input.events.push(write.clone());
+        super::dispatch_paste(
+            &mut editor,
+            |editor| &editor.input,
+            pass,
+            |editor| {
+                editor
+                    .input
+                    .events
+                    .push(egui::Event::Paste(editor.clipboard.clone()));
+                true
+            },
+        );
+        pass(&mut editor);
+        assert_eq!(editor.contents, "selected", "{write:?} then Paste");
+    }
 
     #[test]
     fn drawable_dimensions_fit_the_device() {
