@@ -4,7 +4,6 @@ version = "0.0.0"
 edition = "2024"
 description = "Screen sharing receiver for the local network"
 license = "MIT"
-homepage = "https://github.com/ryanpetris/softscreen"
 repository = "https://github.com/ryanpetris/softscreen"
 
 [dependencies]
