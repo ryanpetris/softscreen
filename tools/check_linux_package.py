@@ -1,4 +1,5 @@
 """Check package contents and runtime libraries without opening a window."""
+import configparser
 import ctypes
 import os
 from pathlib import Path
@@ -57,8 +58,13 @@ def check(kind, version):
 
     if (doc / "VERSION").read_text() != version + "\n":
         raise ValueError("Incorrect contents in VERSION")
-    entry = desktop.read_text().splitlines()
-    if not {"Exec=softscreen", f"Icon={DESKTOP}", f"StartupWMClass={DESKTOP}"} <= set(entry):
+    launcher = configparser.ConfigParser(delimiters=("=",), interpolation=None, default_section="")
+    launcher.optionxform = str
+    launcher.read(desktop, encoding="utf-8")
+    entry = launcher["Desktop Entry"]
+    if (entry.get("Exec"), entry.get("Icon"), entry.get("StartupWMClass")) != (
+        "softscreen", DESKTOP, DESKTOP
+    ):
         raise ValueError("Incorrect desktop entry")
     with binary.open("rb") as stream:
         check_elf(stream.read(20))

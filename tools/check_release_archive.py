@@ -1,9 +1,11 @@
 """Check release archive contents."""
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import plistlib
 import re
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -124,6 +126,8 @@ def check_pe(stream):
 
 
 def check_android(archive, names):
+    from package_android import NDK_LIBCXX
+
     libraries = {"lib/arm64-v8a/" + name for name in
                  ("libsoftscreen.so", "libgstreamer_android.so", "libc++_shared.so")}
     if {name for name in names if name.startswith("lib/")} != libraries:
@@ -136,11 +140,22 @@ def check_android(archive, names):
         if header[:6] != b"\x7fELF\x02\x01" or header[16:20] != b"\x03\x00\xb7\x00":
             raise ValueError(f"Expected an Android arm64 shared library: {name}")
     runtime = archive.read("lib/arm64-v8a/libgstreamer_android.so")
-    expected = set(b"coreelements app webrtc nice dtls srtp rtpmanager rtp vpx opus "
-                   b"audioconvert audioresample videoconvertscale".split())
-    registered = set(re.findall(rb"(?<=\0)gst_plugin_([A-Za-z0-9_]+)_register(?=\0)", runtime))
+    ndk = Path(os.environ["ANDROID_HOME"]) / "ndk" / NDK_LIBCXX["version"]
+    readelf = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+    report = subprocess.check_output([readelf, "--dyn-syms", "--elf-output-style=JSON", "-"],
+                                     input=runtime)
+    expected = set("coreelements app webrtc nice dtls srtp rtpmanager rtp vpx opus "
+                   "audioconvert audioresample videoconvertscale".split())
+    registered = set()
+    for entry in json.loads(report)[0]["DynamicSymbols"]:
+        symbol = entry["Symbol"]
+        if symbol["Type"]["Name"] == "Function" and symbol["Section"]["Name"] != "Undefined":
+            match = re.fullmatch(r"gst_plugin_([A-Za-z0-9_]+)_register", symbol["Name"]["Name"])
+            if match:
+                registered.add(match[1])
     if registered != expected:
-        raise ValueError(f"Unexpected Android GStreamer plugin set: {sorted(registered)}")
+        raise ValueError(f"Android GStreamer plugins missing {sorted(expected - registered)}, "
+                         f"unexpected {sorted(registered - expected)}")
 
 
 def check_zip(path, version):
