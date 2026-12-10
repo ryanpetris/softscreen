@@ -72,10 +72,7 @@ impl Admission {
             .filter(|&v| v == pairing::VERSION)
             .ok_or(failure)?;
         let token = pairing::parse_secret(fields.next().ok_or(failure)?)?;
-        let issuer = fields
-            .next()
-            .filter(|key| key.len() <= 1024)
-            .ok_or(failure)?;
+        let issuer = fields.next().ok_or(failure)?;
         let issuer = HEXLOWER.decode(issuer.as_bytes())?;
         let endpoint = fields.next().ok_or(failure)?.trim();
         if issuer.is_empty() || super::validate_endpoint(endpoint).is_err() {
@@ -362,11 +359,15 @@ mod tests {
     #[test]
     fn android_transfer_pins_version_and_preserves_ipv6_endpoint() {
         let mut admission = Admission::for_test("[2001:db8::1]:8443");
-        admission.issuer = vec![0x12, 0x34];
+        admission.issuer = [0x12, 0x34].repeat(275);
         let encoded = admission.encode_transfer();
         assert_eq!(
             encoded,
-            format!("1:{}:1234:[2001:db8::1]:8443", "00".repeat(32))
+            format!(
+                "1:{}:{}:[2001:db8::1]:8443",
+                "00".repeat(32),
+                "1234".repeat(275)
+            )
         );
         let parsed = Admission::from_transfer(&encoded).unwrap();
         assert_eq!(parsed.version, 1);

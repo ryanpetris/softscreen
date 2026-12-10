@@ -13,7 +13,7 @@ use zeroize::Zeroize;
 #[cfg(any(test, target_os = "android"))]
 use crate::capture::BackgroundCast;
 use crate::capture::Event;
-use crate::discovery::{MAX_PEERS, NearbyReceiver};
+use crate::discovery::NearbyReceiver;
 use crate::media::stats::CastStats;
 use crate::platform::Shell;
 use crate::platform::casting::{Cancelled, Capabilities, Error, SourceKind, prepare};
@@ -551,7 +551,6 @@ impl SendPanel {
                 .nearby
                 .iter()
                 .filter(|nearby| Some(nearby.address) != own)
-                .take(MAX_PEERS)
             {
                 empty = false;
                 if nearby_row(ui, receiver) {
@@ -1953,6 +1952,48 @@ mod tests {
         assert!(matches!(
             &panel.request,
             Some(Request::Connect { endpoint, .. }) if endpoint == "https://192.0.2.31:62374"
+        ));
+    }
+
+    #[test]
+    fn every_address_of_a_full_dual_stack_scan_can_be_chosen() {
+        let ctx = egui::Context::default();
+        super::super::theme(&ctx);
+        let mut panel = SendPanel::default();
+        let rows = (1..=65)
+            .flat_map(|i| {
+                let name = format!("Room {i}");
+                [
+                    nearby(&name, &format!("192.0.2.{i}:8443"), false),
+                    nearby(&name, &format!("[2001:db8::{i:x}]:8443"), false),
+                ]
+            })
+            .collect::<Vec<_>>();
+        panel.set_nearby(rows, None);
+        let pass = |panel: &mut SendPanel, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(NARROW, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| panel.controls(ui, Shell::Native));
+            let events = std::mem::take(&mut output.platform_output.events);
+            output.drop_without_applying_deltas();
+            events
+        };
+        pass(&mut panel, vec![]);
+        let last = "Room 65, [2001:db8::41]:8443";
+        let reached = (0..130).any(|_| {
+            pass(&mut panel, vec![key(Key::Tab)]).iter().any(|event| {
+                matches!(event, egui::output::OutputEvent::FocusGained(info)
+                    if info.label.as_deref() == Some(last))
+            })
+        });
+        assert!(reached, "{last} never took focus");
+        pass(&mut panel, vec![key(Key::Enter)]);
+        assert!(matches!(
+            &panel.request,
+            Some(Request::Connect { endpoint, .. }) if endpoint == "https://[2001:db8::41]:8443"
         ));
     }
 
