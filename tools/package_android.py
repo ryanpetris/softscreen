@@ -17,7 +17,8 @@ BUILD = ANDROID / "build"
 TARGET = "aarch64-linux-android"
 # Each Rust sys crate needs its C API exported from the same GStreamer runtime.
 GST_APIS = ("glib-2.0", "gobject-2.0", "gio-2.0", "gstreamer-1.0", "gstreamer-base-1.0",
-            "gstreamer-video-1.0", "gstreamer-app-1.0", "gstreamer-sdp-1.0", "gstreamer-webrtc-1.0")
+            "gstreamer-video-1.0", "gstreamer-app-1.0", "gstreamer-rtp-1.0", "gstreamer-sdp-1.0",
+            "gstreamer-webrtc-1.0")
 GST_COMPONENTS = ("gstreamer-1.0", "gst-android-1.0", "gst-plugins-base-1.0", "gst-plugins-good-1.0",
                   "gst-plugins-bad-1.0", "glib", "libffi", "libiconv", "libnice", "libsrtp",
                   "libvpx", "openssl", "opus", "orc", "pcre2", "proxy-libintl", "zlib")

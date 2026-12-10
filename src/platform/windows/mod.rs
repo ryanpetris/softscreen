@@ -61,8 +61,7 @@ pub fn set_fullscreen(window: &Window, fullscreen: bool) {
 }
 
 pub fn settings_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA")
-        .map(|base| PathBuf::from(base).join("Softscreen").join("config.toml"))
+    dirs::config_dir().map(|base| base.join("Softscreen").join("config.toml"))
 }
 
 pub fn window_attributes(_: &ActiveEventLoop, attributes: WindowAttributes) -> WindowAttributes {

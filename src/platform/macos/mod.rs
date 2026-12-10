@@ -3,7 +3,6 @@ pub(crate) mod inhibit;
 pub(crate) mod send;
 
 use std::cell::{Cell, RefCell};
-use std::env;
 use std::ffi::CString;
 use std::path::PathBuf;
 use std::ptr::NonNull;
@@ -50,9 +49,7 @@ pub const ROUNDS_CORNERS: bool = false;
 pub fn round_corners(_: &Window, _: bool) {}
 
 pub fn settings_path() -> Option<PathBuf> {
-    env::var_os("HOME").map(|home| {
-        PathBuf::from(home).join("Library/Application Support/dev.petris.softscreen/config.toml")
-    })
+    dirs::config_dir().map(|base| base.join("dev.petris.softscreen/config.toml"))
 }
 
 /// Enters or leaves borderless fullscreen.

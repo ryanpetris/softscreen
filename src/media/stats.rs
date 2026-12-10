@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use gst::prelude::*;
 use gstreamer as gst;
+use gstreamer_rtp::RTPBuffer;
 use gstreamer_webrtc::{WebRTCPeerConnectionState, WebRTCStatsType};
 use serde::{Deserialize, Serialize};
 
@@ -337,35 +338,8 @@ pub fn count(
     Ok(())
 }
 
-/// The payload bytes of an RTP packet. Mapping the packet would copy it,
-/// because its header and payload are usually separate.
 fn payload_len(packet: &gst::BufferRef) -> u64 {
-    let size = packet.size();
-    if size < 12 {
-        return 0;
-    }
-    let mut first = [0];
-    if packet.copy_to_slice(0, &mut first).is_err() || first[0] & 0xc0 != 0x80 {
-        return 0;
-    }
-    let flags = usize::from(first[0]);
-    let mut other = 12 + 4 * (flags & 0x0f);
-    if flags & 0x10 != 0 {
-        let mut length = [0; 2];
-        if size < other + 4 || packet.copy_to_slice(other + 2, &mut length).is_err() {
-            return 0;
-        }
-        other += 4 + 4 * usize::from(u16::from_be_bytes(length));
-    }
-    if flags & 0x20 != 0 {
-        let mut padding = [0];
-        if size <= other || packet.copy_to_slice(size - 1, &mut padding).is_err() || padding[0] == 0
-        {
-            return 0;
-        }
-        other += usize::from(padding[0]);
-    }
-    size.saturating_sub(other) as u64
+    RTPBuffer::from_buffer_readable(packet).map_or(0, |rtp| u64::from(rtp.payload_size()))
 }
 
 /// Counts the frames leaving a video encoder.
@@ -656,9 +630,10 @@ mod tests {
     fn malformed_rtp_does_not_contribute_payload_bytes() {
         gst::init().unwrap();
         assert_eq!(payload_len(&gst::Buffer::new()), 0);
-        for flags in [0x41, 0x8f, 0x90, 0x9f, 0xa0] {
+        for (flags, last_byte) in [(0x41, 0), (0x8f, 0), (0x90, 0), (0x9f, 0), (0xa0, 2)] {
             let mut header = [0; 13];
             header[0] = flags;
+            header[12] = last_byte;
             let packet = gst::Buffer::from_slice(header);
             assert_eq!(payload_len(&packet), 0);
         }

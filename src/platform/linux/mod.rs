@@ -2,7 +2,6 @@ pub(crate) mod clipboard;
 pub(crate) mod inhibit;
 pub(crate) mod send;
 
-use std::env;
 use std::path::PathBuf;
 
 use wgpu::PresentMode;
@@ -41,11 +40,7 @@ pub fn set_fullscreen(window: &Window, fullscreen: bool) {
 }
 
 pub fn settings_path() -> Option<PathBuf> {
-    env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|base| base.join("softscreen/config.toml"))
+    dirs::config_dir().map(|base| base.join("softscreen/config.toml"))
 }
 
 pub fn window_attributes(

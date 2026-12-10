@@ -20,6 +20,7 @@ egui-winit = { version = "0.37", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 gstreamer = { version = "0.25", features = ["v1_20"] }
 gstreamer-app = "0.25"
+gstreamer-rtp = "0.25"
 gstreamer-video = "0.25"
 gstreamer-webrtc = { version = "0.25", features = ["v1_20"] }
 hyper-util = { version = "0.1", default-features = false, features = ["server-auto", "service", "tokio"] }
