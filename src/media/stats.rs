@@ -386,7 +386,7 @@ pub async fn measure(
             Err(_) => false,
         };
         if !ticked {
-            return std::future::pending().await;
+            std::future::pending::<()>().await;
         }
         report(read(webrtc, encoder).await);
     }
