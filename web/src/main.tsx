@@ -11,7 +11,7 @@ const repairing: SenderPhase[] = ["connecting", "pairing", "picking"];
 
 function App() {
   const sender = useRef<Sender | null>(null);
-  // The sender the viewer ended with End Cast, which returns to Connect.
+  // The sender the viewer stopped with Stop Cast, which returns to Connect.
   const endedByViewer = useRef<Sender | null>(null);
   const [state, setState] = useState<SenderState>({ active: true, hasCapture: false, phase: "connecting", message: "" });
   // An ended session's text stays visible until the next action.
@@ -78,7 +78,7 @@ function App() {
   }
 
   const stop = () => sender.current?.stop();
-  const endCast = () => {
+  const stopCast = () => {
     endedByViewer.current = sender.current;
     stop();
   };
@@ -104,7 +104,7 @@ function App() {
           </div>
           {hasCapture && (
             <div className="controls pin-footer">
-              <button type="button" className="danger" onClick={endCast}>End Cast</button>
+              <button type="button" className="danger" onClick={stopCast}>Stop Cast</button>
             </div>
           )}
         </form>
@@ -120,12 +120,12 @@ function App() {
   } else if (phase === "pair-again") {
     controls = (
       <>
-        {hasCapture && <button className="danger" onClick={endCast}>End Cast</button>}
+        {hasCapture && <button className="danger" onClick={stopCast}>Stop Cast</button>}
         <button className="primary" onClick={() => sender.current?.pairAgain()}>Pair Again</button>
       </>
     );
   } else if (hasCapture && repairing.includes(phase)) {
-    controls = <button className="danger" onClick={endCast}>End Cast</button>;
+    controls = <button className="danger" onClick={stopCast}>Stop Cast</button>;
   } else if (stoppable.includes(phase)) {
     controls = <button className="danger stop" onClick={stop}>Stop</button>;
   } else if (phase === "ready") {

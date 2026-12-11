@@ -132,7 +132,7 @@ Each cast starts a fresh session. After an abrupt connection drop, the receiver 
 - **If the receiver moves to a different IP address**: Select **Disconnect** on the receiver (or wait for the 30-second hold to expire), then connect to the new address shown on the **Receive** screen. A receiver normally keeps its certificate across address changes; if the fingerprint ever changes, remove the old trust entry in your browser and import the new verified certificate.
 - **If recovery cannot resume**:
   - **Softscreen app**: If the receiver stays unreachable until the 30-second timeout expires, Softscreen ends the cast and releases capture. If the receiver no longer knows the session, its identity changes, or pairing is interrupted, Softscreen shows **Connection Lost**, **Receiver Identity Changed**, or **Pairing Interrupted** with **Pair Again** and **Stop Cast** while keeping capture ready without sending media. If re-pairing fails due to a temporary network error or because the receiver is busy, Softscreen shows **Could Not Pair** so you can retry with **Pair Again** or stop with **Stop Cast**.
-  - **Browser sender**: If resuming fails or access settings change before sharing starts, the page keeps any active capture ready and offers **Pair Again** (to reconnect and verify the PIN if needed) or **End Cast** (to stop capture and return to **Connect**).
+  - **Browser sender**: If resuming fails or access settings change before sharing starts, the page keeps any active capture ready and offers **Pair Again** (to reconnect and verify the PIN if needed) or **Stop Cast** (to stop capture and return to **Connect**).
 
 ## Layouts and Window Controls
 
