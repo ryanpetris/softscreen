@@ -40,7 +40,7 @@ If no address appears, connect the device to your local network and check again.
 
 Open **Receiver** (the arrow-into-square icon in the header bar, or the **Receiver** section in the side panel) to manage access:
 
-- **Connection PIN**: Softscreen generates a fresh random PIN each time it starts and keeps it when you switch between **Receive** and **Cast**. Type a custom six-digit PIN (leading zeros are preserved; it takes effect once all six digits are entered) or select **New PIN** to generate another.
+- **Connection PIN**: Softscreen generates a fresh random PIN each time it starts and keeps it when you switch between **Receive** and **Cast**. Replace the existing digits by typing or pasting a custom six-digit PIN (leading zeros are preserved, spaces are ignored when pasting a grouped PIN, and it takes effect once all six digits are entered) or select **New PIN** to generate another.
 - **Keep This PIN**: Turn this on to reuse the same PIN across app restarts.
 - **Require PIN**: On by default. Senders must verify the six-digit PIN before sharing; once connected, playback starts automatically on the receiver with no action needed. Turn **Require PIN** off to leave the receiver open so senders can start sharing immediately after picking a source. Saved across restarts.
 - **Show PIN on Screen**: Available during an active session when **Require PIN** is on. Displays the device name, address, and PIN over the video until you turn it off, disable **Require PIN**, or the session ends.
@@ -51,13 +51,13 @@ Changing **Require PIN** or the PIN digits requires any sender that has not yet 
 ## Casting from the Softscreen App
 
 1. **Choose a receiver**: On the sending device, switch to **Cast** mode to open **Choose a Receiver**.
-   - Pick a device under **Nearby Receivers** (receivers on the default port `62374` show a bare IP address; receivers on another port show `IP:port`; a lock icon indicates PIN protection).
-   - If the receiver is not listed, enter it under **Receiver Address** and select **Connect**. You can enter a bare IP address (uses port `62374`), a hostname or IP address with an explicit port (`host:port` or `[IPv6]:port`), or a full HTTPS URL with an explicit port. Use **Paste** on Android, `Ctrl+V` on Linux or Windows, or `Cmd+V` on macOS.
+   - Pick a device under **Nearby Receivers** (addresses always show `IP:port` or `[IPv6]:port`, including the default port `62374`, matching **Receive**; a lock icon indicates PIN protection).
+   - If the receiver is not listed, enter it under **Receiver Address** and select **Connect**. You can enter a bare IP address (defaults to port `62374`), a hostname or IP address with an explicit port (`host:port` or `[IPv6]:port`), or a full HTTPS URL with an explicit port. Displayed addresses in **Cast** always include the port. Use **Paste** on Android, `Ctrl+V` on Linux or Windows, or `Cmd+V` on macOS.
 2. **Verify the PIN**: If prompted, enter the six-digit **Connection PIN** shown on the receiver and select **Verify** (spaces are ignored if you paste a grouped PIN). Repeated PIN checks from the same device are briefly paced, so retries may take a moment. This step is skipped when **Require PIN** is off on the receiver. Select **Cancel** at any time before sharing starts to abort.
 3. **Choose what to share**: Under **Choose What to Share**, pick a source. If no source choices appear after a canceled or failed check, select **Check Capture Sources** to retry.
    - Leave **Include Playback Audio** off for video alone, or turn it on to send playback audio where available (Softscreen has no microphone input option). Depending on the platform, playback audio can include other apps even when you share a single window or app.
 4. **Start sharing**: Select **Start Sharing** and approve any system screen-capture prompt. Select **Stop** to abort while capture is starting. Once connected, the receiver displays your screen automatically. If the receiver is busy with another active cast, wait until it is free and try again.
-5. **Control the cast**: While casting, the **Cast** view shows the live status (**Sharing** or **Sharing without audio**), **Receiver**, **Source**, and **Playback Audio** (**Requested** or **Off**). Turn on **Show Stats** beneath **Stop** for live cast statistics. Select **Stop** (or **Disconnect** on the receiver) to end the cast.
+5. **Control the cast**: While casting, the **Cast** view shows the live status (**Sharing** or **Sharing without audio**), **Receiver**, **Source**, and **Playback Audio** (**Requested** or **Off**). Turn on **Show Stats** under **Options** (the gear icon in the header bar on desktop, or in the side panel on Android) to display live cast statistics in a floating top-left overlay that stays clear of the cast card and below open menus or panels. Select **Stop** (or **Disconnect** on the receiver) to end the cast.
 
 **Nearby Receivers** finds other Softscreen devices in **Receive** mode on the local network (excluding the current device). Discovery relies on local network multicast; manual entry under **Receiver Address** works whenever the devices can reach each other.
 
@@ -74,7 +74,7 @@ Changing **Require PIN** or the PIN digits requires any sender that has not yet 
 
 - **Extended Display (`Extend`)**: On Linux Wayland desktops whose ScreenCast portal supports virtual monitors (such as GNOME), and on macOS where supported, choosing **Extend** adds a temporary virtual display for the cast so you can move windows onto it while using your physical display separately. The virtual display disappears automatically when you cancel, stop, or disconnect. Windows and Android do not offer **Extend**.
 - **macOS**: Follow macOS's relaunch prompt after enabling **Screen Recording** permission. When switching back to **Receive** mode, if Softscreen displays **Waiting for screen sharing to stop**, it is waiting for macOS to confirm capture ended before reopening the receiver. If that message never clears, quit and reopen Softscreen.
-- **Android**: You can switch to another app or press **Back** to move Softscreen to the background while casting continues. Returning to Softscreen keeps the full **Cast** view (or any active prompt). If Android destroyed and recreated the interface in the background, reopening Softscreen reattaches in **Cast** mode showing the current status, **Stop**, and **Show Stats** (or any active re-pairing or PIN prompt). Allow notifications to see **Sharing Screen** and use its **Stop** action; if you deny notifications on Android 13 or newer, stop casting from Softscreen, from **Disconnect** on the receiver, or through Android's screen-sharing status control. Turning off the screen or revoking screen-capture permission also ends the cast.
+- **Android**: You can switch to another app or press **Back** to move Softscreen to the background while casting continues. Returning to Softscreen keeps the full **Cast** view (or any active prompt). If Android destroyed and recreated the interface in the background, reopening Softscreen reattaches in **Cast** mode showing the current status and **Stop** (or any active re-pairing or PIN prompt), with **Show Stats** and **Keep Screen Awake** accessible from the side panel. Allow notifications to see **Sharing Screen** and use its **Stop** action; if you deny notifications on Android 13 or newer, stop casting from Softscreen, from **Disconnect** on the receiver, or through Android's screen-sharing status control. Turning off the screen or revoking screen-capture permission also ends the cast.
 
 ## Casting from Chrome or Brave
 
@@ -131,7 +131,7 @@ Each cast starts a fresh session. After an abrupt connection drop, the receiver 
 
 - **If the receiver moves to a different IP address**: Select **Disconnect** on the receiver (or wait for the 30-second hold to expire), then connect to the new address shown on the **Receive** screen. A receiver normally keeps its certificate across address changes; if the fingerprint ever changes, remove the old trust entry in your browser and import the new verified certificate.
 - **If recovery cannot resume**:
-  - **Softscreen app**: If the receiver stays unreachable until the 30-second timeout expires, Softscreen ends the cast and releases capture. If the receiver no longer knows the session, its identity changes, or pairing is interrupted, Softscreen shows **Connection Lost**, **Receiver Identity Changed**, or **Pairing Interrupted** with **Pair Again** and **End Cast** while keeping capture ready without sending media. If re-pairing fails due to a temporary network error or because the receiver is busy, Softscreen shows **Could Not Pair** so you can retry with **Pair Again** or stop with **End Cast**.
+  - **Softscreen app**: If the receiver stays unreachable until the 30-second timeout expires, Softscreen ends the cast and releases capture. If the receiver no longer knows the session, its identity changes, or pairing is interrupted, Softscreen shows **Connection Lost**, **Receiver Identity Changed**, or **Pairing Interrupted** with **Pair Again** and **Stop Cast** while keeping capture ready without sending media. If re-pairing fails due to a temporary network error or because the receiver is busy, Softscreen shows **Could Not Pair** so you can retry with **Pair Again** or stop with **Stop Cast**.
   - **Browser sender**: If resuming fails or access settings change before sharing starts, the page keeps any active capture ready and offers **Pair Again** (to reconnect and verify the PIN if needed) or **End Cast** (to stop capture and return to **Connect**).
 
 ## Layouts and Window Controls
@@ -149,14 +149,15 @@ The confirmation dialog opens with no button focused, so pressing `Tab` focuses 
 
 Softscreen uses a clean, borderless window (minimum size 640x360). When not maximized or fullscreen, drag any edge or corner to resize it.
 
-You can switch between two layouts at any time:
+In **Receive** mode, you can switch between two layouts; **Cast** mode always uses the **Framed** window:
 
 - **Framed** (default): Shows a compact header bar across the top of the window.
-  - **Left side**: The **Receive** / **Cast** selector. In **Receive** mode, this is followed by four icon menus—**Receiver** (arrow into square), **Scale** (resize outline), **Orientation** (rotating rectangle, enabled during an active session), and **Options** (gear)—plus the mute button and volume slider when audio is active. **Receiver** and **Options** stay open while you adjust settings.
-  - **Right side**: Copy frame button (in **Receive** mode), **Immersive** layout toggle, Fullscreen toggle, and Minimize, Maximize, and Close buttons.
+  - **Left side**: The **Receive** / **Cast** selector. In **Receive** mode, this is followed by four icon menus—**Receiver** (arrow into square), **Scale** (resize outline), **Orientation** (rotating rectangle, enabled during an active session), and **Options** (gear, containing **Playback**, **Show Stats**, and **Keep Screen Awake**)—plus the mute button and volume slider when audio is active. In **Cast** mode, it is followed by **Options** (gear, containing **Show Stats** and **Keep Screen Awake**). **Receiver** and **Options** stay open while you adjust settings.
+  - **Right side**: **Copy Frame**, **Immersive** layout toggle, and **Fullscreen** toggle appear in **Receive** mode only; Minimize, Maximize, and Close buttons always appear.
   - **Window actions**: Drag empty space on the header bar to move the window, double-click it to maximize or restore, or right-click it to open the system window menu.
-- **Immersive**: Hides the header bar without resizing the window so video fills the frame edge to edge (fullscreen always uses this layout).
-  - Move the pointer or press `Tab` to reveal a floating bottom bar. In **Receive** mode, it holds the **Receive** / **Cast** selector, **Side Panel** (sliders), **Copy Frame**, **Framed Layout** (which also exits fullscreen), **Fullscreen**, and **Close**. In **Cast** mode, the cast card stays visible on its own while the bar holds **Receive** / **Cast** and the window controls.
+  - Switching from **Receive** to **Cast** while in **Immersive** layout or fullscreen automatically returns to the framed window (and saves **Framed** layout once the receiver yields).
+- **Immersive** (**Receive** mode only): Hides the header bar without resizing the window so video fills the frame edge to edge (fullscreen always uses this layout). Switching to **Cast** returns to the framed window.
+  - Move the pointer or press `Tab` to reveal a floating bottom bar holding the **Receive** / **Cast** selector, **Side Panel** (sliders), **Copy Frame**, **Framed Layout** (which also exits fullscreen), **Fullscreen**, and **Close**.
   - The side panel holds **Receiver**, **Scale**, **Orientation**, **Audio** (when available), **Playback**, and **Options**. Close it with the side-panel button, `Esc`, or by clicking outside the panel and bar.
   - The floating bar and mouse cursor automatically hide after 2 seconds of inactivity unless the pointer is over the bar, a control has keyboard focus, or a menu, confirmation dialog, or side panel is open.
   - To move an Immersive window on Linux, use your desktop's window-move shortcut (such as `Super+drag` on GNOME). On Windows, switch to **Framed** layout and drag the header bar.
@@ -165,17 +166,17 @@ You can switch between two layouts at any time:
 
 Softscreen uses the standard macOS window frame with an integrated header bar (minimum size 640x360):
 
-- The standard macOS close, minimize, and zoom buttons appear on the left, followed by the **Receive** / **Cast** selector, icon menus, and audio controls; the copy and fullscreen buttons sit on the right.
+- The standard macOS close, minimize, and zoom buttons appear on the left, followed by the **Receive** / **Cast** selector, then **Receiver**, **Scale**, **Orientation**, **Options**, and audio controls in **Receive** mode, or **Options** in **Cast** mode. **Copy Frame** and **Fullscreen** sit on the right in **Receive** mode only.
 - Drag empty space in the header bar to move the window. Double-clicking empty space follows your macOS **Double-click a window's title bar to** setting (**Fill**, **Zoom**, **Minimize**, or **Do Nothing**).
-- Entering fullscreen (`F11` or the fullscreen button) switches to the auto-hiding floating bottom bar (with **Receive** / **Cast**, **Side Panel**, **Copy Frame** in **Receive** mode, **Exit Fullscreen**, and **Close**) and slide-out side panel. Moving the pointer to the top edge of the screen reveals the standard macOS title and menu bar.
+- Entering fullscreen in **Receive** mode (`F11` or the fullscreen button) switches to the auto-hiding floating bottom bar (with **Receive** / **Cast**, **Side Panel**, **Copy Frame**, **Exit Fullscreen**, and **Close**) and slide-out side panel. Moving the pointer to the top edge of the screen reveals the standard macOS title and menu bar. Switching to **Cast** from fullscreen automatically exits fullscreen and returns to the framed header bar.
 
 ### Android
 
 Softscreen always runs fullscreen with the Android status and navigation bars hidden:
 
-- Tap anywhere on the screen to reveal the floating bottom bar, which keeps **Receive** / **Cast** in the same position in both modes and adds **Side Panel** and **Copy Frame** in **Receive** mode. In **Cast** mode, the cast card stays visible when the bar hides.
-- All receiver controls live in the side panel. Close the panel with its bar button, **Back**, or by tapping outside the panel and bar.
-- The bottom bar hides automatically after 2 seconds of inactivity unless the side panel, a menu, or a confirmation dialog is open.
+- Tap anywhere on the screen in **Receive** mode to reveal the floating bottom bar. The bar keeps **Receive** / **Cast** in the same position in both modes, keeps the **Side Panel** button in both modes, and shows **Copy Frame** in **Receive** mode only.
+- In **Receive** mode, the side panel holds all receiver controls (**Receiver**, **Scale**, **Orientation**, **Audio**, **Playback**, and **Options**); in **Cast** mode, it holds **Options** (**Show Stats** and **Keep Screen Awake**). Close the panel with its bar button, **Back**, or by tapping outside the panel and bar.
+- The bottom bar hides automatically after 2 seconds of inactivity in **Receive** mode (unless the side panel, a menu, or a confirmation dialog is open), and stays visible in **Cast** mode.
 - Pressing **Back** dismisses a confirmation dialog or closes the side panel first. When nothing is open: in idle **Cast** mode it returns to **Receive**; during an active outgoing cast it moves Softscreen to the background so sharing continues; in **Receive** mode it exits Softscreen.
 
 ## Scaling, Zoom, and Pan
@@ -238,13 +239,13 @@ Choose a **Playback** mode under **Options** in the header bar (or under **Playb
 
 ## Keeping the Screen Awake
 
-**Keep Screen Awake** is turned on by default under **Options**. While enabled, Softscreen prevents your display from dimming or sleeping while the app is running (on Android, while Softscreen is in the foreground).
+**Keep Screen Awake** is turned on by default under **Options** in both **Receive** and **Cast** modes (the gear icon in the header bar, or in the side panel in Immersive/fullscreen **Receive** mode and on Android). While enabled, Softscreen prevents your display from dimming or sleeping while the app is running (on Android, while Softscreen is in the foreground).
 
 Turn off **Keep Screen Awake** under **Options** to allow normal screen blanking and display sleep.
 
 ## Performance Stats Overlay
 
-**Show Stats** uses a single saved preference across **Receive** and **Cast** modes in the Softscreen app: toggle it under **Options** when receiving, or beneath **Stop** on the **Cast** card.
+**Show Stats** uses a single saved preference across **Receive** and **Cast** modes in the Softscreen app: toggle it under **Options** in either mode (the gear icon in the header bar, or in the side panel in Immersive/fullscreen **Receive** mode and on Android).
 
 ### Receiver Overlay
 
@@ -260,7 +261,7 @@ When video is streaming on the receiver, the overlay displays in the top-left co
 
 ### Sender Stats
 
-- **Softscreen app**: On the **Cast** card, **Show Stats** reports **Media Sent**, **Encoded Video** (measured encoded resolution and frame rate), **Video Stream**, **Audio Stream** (when active), and **Network RTT** (when measured).
+- **Softscreen app**: While casting, **Show Stats** displays a floating top-left overlay (staying below open menus or panels, with a `-` placeholder until the first reading arrives). On narrow windows, the **Cast** card stays clear below the overlay so they do not overlap. The overlay reports **Media Sent**, **Encoded Video** (measured encoded resolution and frame rate), **Video Stream**, **Audio Stream** (when active), and **Network RTT** (when measured).
 - **Browser sender**: A separate **Show Stats** disclosure below **Stop** appears once connected (resets on page reload and is independent of the app preference) and displays the same sender labels from sampled browser WebRTC reports.
 
 **Media Sent** and **Media Received** accumulate across automatic reconnects within the same cast and reset if **Pair Again** starts a new session. **Media Sent** can be higher than **Media Received** when packets are lost on the network.
@@ -269,18 +270,18 @@ When video is streaming on the receiver, the overlay displays in the top-left co
 
 | Linux & Windows | macOS | Action |
 | --- | --- | --- |
-| `F11` | `F11` | Toggle fullscreen *(desktop only)* |
+| `F11` | `F11` | Toggle fullscreen *(desktop **Receive** mode only)* |
 | `Esc` | `Esc` | Close an open menu, dismiss a confirmation dialog, close the side panel, or exit fullscreen |
-| `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | Reveal the floating bottom bar in Immersive/fullscreen mode and move focus between controls *(desktop only)* |
-| Arrow keys | Arrow keys | Navigate open menus or adjust the volume slider when focused *(desktop only)* |
-| `Enter` or `Space` | `Enter` or `Space` | Activate the focused control *(desktop only)* |
+| `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | Move focus between controls in Framed and Immersive **Receive** mode as well as **Cast** mode (and reveal the floating bottom bar in Immersive/fullscreen **Receive** mode) |
+| Arrow keys | Arrow keys | Move focus between controls, navigate open menus, or adjust the volume slider when focused |
+| `Enter` or `Space` | `Enter` or `Space` | Activate the focused control |
 | `Ctrl+C` | `Cmd+C` | Copy the current video frame (or selected text when text is selected) |
 | `Ctrl+V` | `Cmd+V` | Paste into an active text field (such as **Receiver Address** or **Connection PIN**) |
 | `Ctrl+=` or `Ctrl++` | `Cmd+=` or `Cmd++` | Zoom in around the center of the video |
 | `Ctrl+-` | `Cmd+-` | Zoom out around the center of the video |
 | `Ctrl+0` | `Cmd+0` | Reset zoom and pan |
 
-On Android with a connected hardware keyboard, `Esc`, `Ctrl+C`, `Ctrl+V`, `Ctrl+=`/`Ctrl++`, `Ctrl+-`, and `Ctrl+0` are also supported.
+On Android with a connected hardware keyboard, all shortcuts above except `F11` are supported (`Esc`, `Tab` / `Shift+Tab`, arrow keys, `Enter`/`Space`, `Ctrl+C`, `Ctrl+V`, `Ctrl+=`/`Ctrl++`, `Ctrl+-`, and `Ctrl+0`).
 
 ## Configuration File
 
@@ -308,7 +309,7 @@ Remove the line and relaunch to use your system's default device name again.
 | `receiver_name` | *(omitted)* | Custom receiver display name (defaults to the system device name) |
 | `orientation` | `rotation = "0"`, flips `false` | Saved `[orientation]` table (`rotation`: `"0"`, `"90"`, `"180"`, or `"270"`; `flip_horizontal` and `flip_vertical` booleans) |
 | `scale` | `"fit"` | Scaling mode: `"fit"`, `"fill"`, `"stretch"`, `"integer"`, or `"native"` (`1:1`) |
-| `layout` | `"framed"` | Window layout on Linux and Windows: `"framed"` or `"immersive"` |
+| `layout` | `"framed"` | Window layout in **Receive** mode on Linux and Windows: `"framed"` or `"immersive"` (switches to `"framed"` when entering **Cast**) |
 | `playback` | `"balanced"` | Playback mode: `"fast"`, `"balanced"`, or `"smooth"` |
 | `window_size` | *(omitted)* | Saved `[width, height]` in logical pixels (recorded on exit when not maximized or fullscreen) |
 | `stats` | `false` | Show live statistics (**Show Stats**, shared across **Receive** and **Cast**) |
