@@ -644,6 +644,9 @@ impl Renderer {
     #[cfg(target_os = "android")]
     pub fn paste_into_text_edit(&mut self) -> Result<(), platform::casting::Error> {
         let text = self.paste_text()?;
+        if text.trim().is_empty() {
+            return Err("No text on the clipboard".into());
+        }
         self.egui
             .egui_input_mut()
             .events
@@ -814,7 +817,6 @@ impl Renderer {
         }
         #[cfg(target_os = "android")]
         {
-            use crate::ui::PinField;
             use platform::Keyboard;
 
             // The activity owns keyboard focus so it can switch between the
@@ -822,11 +824,8 @@ impl Renderer {
             let ime = output.platform_output.ime.take();
             let keyboard = match &ime {
                 None => Keyboard::Hidden,
-                Some(_) => match crate::ui::focused_pin_field(self.egui_ctx()) {
-                    Some(PinField::Receive) => Keyboard::ReceivePin,
-                    Some(PinField::Cast) => Keyboard::CastPin,
-                    None => Keyboard::Text,
-                },
+                Some(_) if crate::ui::focused_pin_field(self.egui_ctx()) => Keyboard::Pin,
+                Some(_) => Keyboard::Text,
             };
             if self.keyboard != Some(keyboard)
                 || ime.is_some_and(|ime| ime.should_interrupt_composition)

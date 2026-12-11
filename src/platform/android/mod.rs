@@ -92,8 +92,7 @@ pub fn foreground() -> bool {
 pub(crate) enum Keyboard {
     Hidden = 0,
     Text = 1,
-    ReceivePin = 2,
-    CastPin = 3,
+    Pin = 2,
 }
 
 pub(crate) fn set_keyboard(keyboard: Keyboard) -> io::Result<()> {

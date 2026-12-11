@@ -4,7 +4,7 @@ use std::thread::JoinHandle;
 
 use egui::{Align, FontFamily, FontId, Key, RichText};
 
-use super::{Emphasis, Mark, action};
+use super::{Emphasis, Mark, action, muted, note};
 use tokio::sync::{mpsc, oneshot};
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
@@ -473,11 +473,14 @@ impl SendPanel {
                 if self.stopped_background != Some(id) {
                     let background = match &mut self.background {
                         Some(background) if background.id == id => background,
-                        background => background.insert(Background {
-                            id,
-                            live: Live::default(),
-                            decide,
-                        }),
+                        background => {
+                            self.message.clear();
+                            background.insert(Background {
+                                id,
+                                live: Live::default(),
+                                decide,
+                            })
+                        }
                     };
                     self.focus_pin |= background.live.new_pin_rejection(&status);
                     if background.live.apply(status) {
@@ -531,7 +534,12 @@ impl SendPanel {
                                 pin,
                             });
                         }
-                        Err(entered) => *error = entered,
+                        Err(entered) => {
+                            if entered.is_none() {
+                                self.message.clear();
+                            }
+                            *error = entered;
+                        }
                     }
                 }
             }
@@ -725,7 +733,7 @@ impl SendPanel {
                     };
                     match super::actions(
                         ui,
-                        [("End Cast", Emphasis::Danger), ("Pair Again", again)],
+                        [("Stop Cast", Emphasis::Danger), ("Pair Again", again)],
                     ) {
                         Some(0) => Some(Action::Stop),
                         Some(_) => Some(Action::Decide(Decision::PairAgain)),
@@ -738,6 +746,7 @@ impl SendPanel {
                 let (entered, end) = ui
                     .push_id("pin", |ui| {
                         super::title(ui, PIN_REQUIRED);
+                        note(ui, &self.message);
                         if let Some(receiver) = &receiver {
                             muted(ui, receiver);
                         }
@@ -745,13 +754,19 @@ impl SendPanel {
                         let entered =
                             pin_entry(ui, &mut self.pin, error, &mut self.focus_pin, shell);
                         ui.add_space(12.0);
-                        (entered, end_cast_footer(ui))
+                        (entered, stop_cast_footer(ui))
                     })
                     .inner;
                 match entered {
                     _ if end => Some(Action::Stop),
-                    Some(Ok(pin)) => Some(Action::Decide(Decision::Pin(pin))),
+                    Some(Ok(pin)) => {
+                        self.message.clear();
+                        Some(Action::Decide(Decision::Pin(pin)))
+                    }
                     Some(Err(error)) => {
+                        if error.is_none() {
+                            self.message.clear();
+                        }
                         self.set_prompt(Prompt::Pin(error));
                         None
                     }
@@ -810,6 +825,7 @@ impl SendPanel {
 
     /// Passes the viewer's answer to a prompt to the cast under way.
     fn decide(&mut self, decision: Decision) {
+        self.message.clear();
         if matches!(decision, Decision::Pin(_)) {
             self.pin.zeroize();
         }
@@ -1030,27 +1046,6 @@ impl SendPanel {
     }
 }
 
-/// Shows the result of the last attempt, if any, under a card's title.
-fn note(ui: &mut egui::Ui, message: &str) {
-    if message.is_empty() {
-        return;
-    }
-    ui.add_space(4.0);
-    egui::Frame::new()
-        .fill(egui::Color32::from_black_alpha(70))
-        .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let shown = ui.add(egui::Label::new(message).wrap());
-            super::announce(ui, &shown, egui::accesskit::Live::Polite);
-        });
-}
-
-fn muted(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).color(super::MUTED)).wrap());
-}
-
 /// A row that stands in for the rows of an empty list.
 fn empty_row(ui: &mut egui::Ui, text: &str) {
     egui::Frame::new()
@@ -1151,7 +1146,7 @@ fn target_row(ui: &mut egui::Ui, receiver: &str, verified: bool, change: bool) -
 /// Shows a nearby receiver's name over its address, with a lock when it
 /// asks for a PIN, as one control. Returns whether it was chosen.
 fn nearby_row(ui: &mut egui::Ui, receiver: &NearbyReceiver) -> bool {
-    let address = super::socket_label(receiver.address);
+    let address = receiver.address.to_string();
     let margin = egui::vec2(10.0, 8.0);
     let lock_width = if receiver.require_pin {
         14.0 + 12.0
@@ -1190,31 +1185,33 @@ fn nearby_row(ui: &mut egui::Ui, receiver: &NearbyReceiver) -> bool {
     response.clicked()
 }
 
-/// Shows the capture sources side by side in one inset, each an equal
-/// share of the row. Returns the source pressed.
+/// Shows the capture sources side by side in one tray, each an equal share
+/// of the row. Returns the source pressed.
 fn source_picker(
     ui: &mut egui::Ui,
     sources: &[SourceKind],
     selected: Option<SourceKind>,
 ) -> Option<SourceKind> {
     let mut picked = None;
-    super::list(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        let gaps = 3.0 * sources.len().saturating_sub(1) as f32;
-        let width = (ui.available_width() - gaps) / sources.len() as f32;
-        ui.horizontal(|ui| {
-            for &kind in sources {
-                if source_segment(ui, kind, selected == Some(kind), width) {
-                    picked = Some(kind);
+    super::inset_frame()
+        .inner_margin(super::TRAY_MARGIN)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let gaps = 2.0 * sources.len().saturating_sub(1) as f32;
+            let width = (ui.available_width() - gaps) / sources.len() as f32;
+            ui.horizontal(|ui| {
+                for &kind in sources {
+                    if source_segment(ui, kind, selected == Some(kind), width) {
+                        picked = Some(kind);
+                    }
                 }
-            }
+            });
         });
-    });
     picked
 }
 
 /// Shows a capture source as one radio choice `width` wide: its icon and
-/// name, in the accent on a tinted fill while selected, ringed while
+/// name, filled and outlined as the selection while selected, ringed while
 /// focused. What it shares shows on hover and to assistive technology.
 /// Returns whether it was pressed.
 fn source_segment(ui: &mut egui::Ui, kind: SourceKind, selected: bool, width: f32) -> bool {
@@ -1224,33 +1221,28 @@ fn source_segment(ui: &mut egui::Ui, kind: SourceKind, selected: bool, width: f3
         SourceKind::Extend => (EXTEND, "A new virtual display"),
     };
     let name = source_name(kind);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(width, super::ACTION_HEIGHT - 6.0),
-        egui::Sense::click(),
-    );
-    let (fill, text, icon) = if selected {
-        (
-            super::ACCENT.gamma_multiply(0.2),
-            super::ACCENT,
-            super::ACCENT,
-        )
+    let height = super::ACTION_HEIGHT - 2.0 * f32::from(super::TRAY_MARGIN);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let selection = ui.visuals().selection;
+    let (fill, stroke, icon) = if selected {
+        (selection.bg_fill, selection.stroke, super::TEXT)
     } else {
         let fill = ui.style().interact(&response).weak_bg_fill;
-        (fill, super::TEXT, super::WEAK)
+        (fill, egui::Stroke::NONE, super::WEAK)
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 8, fill);
+    painter.rect(rect, 8, fill, stroke, egui::StrokeKind::Inside);
     let font = FontId::new(18.0, FontFamily::Name(super::ICON_FONT.into()));
     let glyph = painter.layout_no_wrap(glyph.into(), font, icon);
     let label = egui::TextStyle::Button.resolve(ui.style());
-    let label = painter.layout_no_wrap(name.into(), label, text);
+    let label = painter.layout_no_wrap(name.into(), label, super::TEXT);
     let gap = 6.0;
     let left = rect.center().x - (glyph.size().x + gap + label.size().x) / 2.0;
     let top = |size: egui::Vec2| rect.center().y - size.y / 2.0;
     let at = egui::pos2(left, top(glyph.size()));
     let after = egui::pos2(at.x + glyph.size().x + gap, top(label.size()));
     painter.galley(at, glyph, icon);
-    painter.galley(after, label, text);
+    painter.galley(after, label, super::TEXT);
     super::focus_ring(ui, &response, 0.0);
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, name));
@@ -1270,10 +1262,10 @@ fn lock(ui: &mut egui::Ui) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, PIN_REQUIRED));
 }
 
-/// Shows a rule, then a note that capture keeps running beside End Cast,
+/// Shows a rule, then a note that capture keeps running beside Stop Cast,
 /// which comes after the PIN field and Verify so the keyboard reaches it
-/// last. Returns whether End Cast was pressed.
-fn end_cast_footer(ui: &mut egui::Ui) -> bool {
+/// last. Returns whether Stop Cast was pressed.
+fn stop_cast_footer(ui: &mut egui::Ui) -> bool {
     let (rule, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
     ui.painter()
@@ -1281,7 +1273,7 @@ fn end_cast_footer(ui: &mut egui::Ui) -> bool {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            let end = action(ui, "End Cast", Emphasis::Danger).clicked();
+            let end = action(ui, "Stop Cast", Emphasis::Danger).clicked();
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                 let note = RichText::new(CAPTURE_RUNS).small().color(super::MUTED);
                 ui.add(egui::Label::new(note).wrap());
@@ -1323,11 +1315,9 @@ fn details(ui: &mut egui::Ui, rows: Vec<(&str, String)>) {
 
 /// Shows the receiver's PIN field, filling the row up to Verify, and why the
 /// last PIN failed under them, with the field outlined in the error color.
-/// The field keeps only digits, so a PIN pasted as the receiver shows it,
-/// with a space in the middle, fits. It takes focus when `focus` says so,
-/// and where touch is not the main input also when it first shows. Returns
-/// the PIN when the viewer submits six digits, or what is wrong with what
-/// they submitted.
+/// It takes focus when `focus` says so, and where touch is not the main input
+/// also when it first shows. Returns the PIN when the viewer submits six
+/// digits, or what is wrong with what they submitted.
 fn pin_entry(
     ui: &mut egui::Ui,
     pin: &mut String,
@@ -1335,7 +1325,7 @@ fn pin_entry(
     focus: &mut bool,
     shell: Shell,
 ) -> Option<Result<String, Option<&'static str>>> {
-    let label = ui.label(RichText::new("Connection PIN").color(super::MUTED));
+    let label = super::heading(ui, "Connection PIN");
     let kind = super::PinField::Cast;
     let id = kind.id();
     // Queue desktop focus when the field appears, even while its area sizes
@@ -1349,9 +1339,8 @@ fn pin_entry(
             ui.spacing_mut().item_spacing.x = super::ACTION_GAP;
             let width =
                 ui.available_width() - super::action_width(ui, "Verify") - super::ACTION_GAP;
-            let field = super::pin_field(ui, pin, kind, width, error.is_some(), |edit| {
-                edit.char_limit(32)
-                    .hint_text(RichText::new("6 digits").size(16.0))
+            let field = super::pin_field(ui, pin, kind, width, error, |edit| {
+                edit.hint_text(RichText::new("6 digits").size(16.0))
             })
             .labelled_by(label.id);
             if *focus && ui.is_enabled() {
@@ -1362,22 +1351,6 @@ fn pin_entry(
                 // The text edit has already drawn, or the modal layer from
                 // the last pass still holds it. Update the input next pass.
                 ui.ctx().request_repaint();
-            }
-            if let Some(error) = error
-                && ui.ctx().has_accesskit_node(field.id)
-            {
-                ui.ctx()
-                    .accesskit_node_builder(field.id, |node| node.set_description(error));
-            }
-            if field.changed() {
-                let typed = pin.len();
-                pin.retain(|c| c.is_ascii_digit());
-                pin.truncate(6);
-                if pin.len() != typed {
-                    // The field drew what was typed, so it draws again
-                    // without what it dropped.
-                    ui.ctx().request_repaint();
-                }
             }
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let verify = action(ui, "Verify", Emphasis::Primary).clicked();
@@ -1396,8 +1369,8 @@ fn pin_entry(
             state.store(ui.ctx(), id);
         }
         Some(result)
-    } else if changed && error.is_some() {
-        // Editing the PIN clears why the last one failed.
+    } else if changed {
+        // Editing the PIN clears why the last attempt or paste failed.
         Some(Err(None))
     } else {
         None
@@ -1717,6 +1690,15 @@ mod tests {
         assert!(screen.right() < window.left() && window.right() < extend.left());
         assert!((screen.center().y - extend.center().y).abs() < 1.0);
         assert!(drawn.at("Include Playback Audio").top() > window.bottom());
+        // The selected source fills as a tray's selected segment does.
+        let selection = ctx.global_style().visuals.selection.bg_fill;
+        let selected = |source: Rect| {
+            drawn
+                .fills
+                .iter()
+                .any(|(fill, rect)| *fill == selection && rect.contains(source.center()))
+        };
+        assert!(selected(screen) && !selected(window));
 
         let pass = |panel: &mut SendPanel, events| {
             let input = egui::RawInput {
@@ -1934,9 +1916,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(focused, ["Meeting Room Display, 192.0.2.31, PIN Required"]);
+        assert_eq!(
+            focused,
+            ["Meeting Room Display, 192.0.2.31:62374, PIN Required"]
+        );
         pass(&mut panel, vec![key(Key::Enter)]);
-        // The row leaves out the default port, and Connect keeps it.
+        // The row and Connect both name the default port.
         assert!(matches!(
             &panel.request,
             Some(Request::Connect { endpoint, .. }) if endpoint == "https://192.0.2.31:62374"
@@ -2243,7 +2228,7 @@ mod tests {
         let _decisions = panel.share(url);
         panel.progress(Status::PinRequired);
         panel.pin = "012345".into();
-        press(&ctx, &mut panel, "End Cast");
+        press(&ctx, &mut panel, "Stop Cast");
         panel.finish();
         assert!(panel.pin.is_empty() && !panel.busy());
 
@@ -2441,7 +2426,7 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_receiver_waits_for_pair_again_or_end_cast_while_capture_runs() {
+    fn a_changed_receiver_waits_for_pair_again_or_stop_cast_while_capture_runs() {
         let ctx = egui::Context::default();
         super::super::theme(&ctx);
         let url = "https://192.0.2.24:8443";
@@ -2453,12 +2438,12 @@ mod tests {
         let drawn = draw(&ctx, &mut panel, vec![]);
         assert_eq!(drawn.names()[0], "Receiver Identity Changed");
         assert!(drawn.names()[1].starts_with(shown));
-        assert!(drawn.has("Pair Again") && drawn.has("End Cast"));
+        assert!(drawn.has("Pair Again") && drawn.has("Stop Cast"));
         assert!(!drawn.has("Stop"));
-        // End Cast, in red, comes before Pair Again at the card's far edge,
+        // Stop Cast, in red, comes before Pair Again at the card's far edge,
         // which the card does not highlight for an unknown receiver.
         let (pair_fill, pair) = drawn.button("Pair Again");
-        let (end_fill, end) = drawn.button("End Cast");
+        let (end_fill, end) = drawn.button("Stop Cast");
         assert_ne!(pair_fill, super::super::ACCENT);
         assert_eq!(end_fill, super::super::DANGER);
         assert!(end.right() < pair.left() && end.top() == pair.top());
@@ -2482,7 +2467,7 @@ mod tests {
         panel.progress(Status::PinRequired);
         let drawn = draw(&ctx, &mut panel, vec![]);
         assert_eq!(drawn.names()[..2], [PIN_REQUIRED, shown]);
-        assert!(drawn.has("Connection PIN") && drawn.has("End Cast"));
+        assert!(drawn.has("Connection PIN") && drawn.has("Stop Cast"));
         assert!(!drawn.has("Change"));
         click(&ctx, &mut panel, pin_field(&drawn));
         type_text(&ctx, &mut panel, "012345");
@@ -2511,11 +2496,11 @@ mod tests {
         assert!(panel.pin.is_empty());
         let drawn = draw(&ctx, &mut panel, vec![]);
         assert_eq!(drawn.names()[0], "Pairing Interrupted");
-        assert!(drawn.has("Pair Again") && drawn.has("End Cast"));
+        assert!(drawn.has("Pair Again") && drawn.has("Stop Cast"));
         assert!(!drawn.has("Connection PIN") && !drawn.has("01234"));
 
-        // End Cast releases capture through Stop.
-        press(&ctx, &mut panel, "End Cast");
+        // Stop Cast releases capture through Stop.
+        press(&ctx, &mut panel, "Stop Cast");
         assert!(panel.stopping());
         panel.finish();
         assert!(!panel.busy());
@@ -2551,13 +2536,13 @@ mod tests {
             assert!(panel.pin.is_empty(), "{status:?}");
             let drawn = draw(&ctx, &mut panel, vec![]);
             assert_eq!(drawn.names()[0], heading);
-            // The default port goes unsaid.
+            // The address names its port.
             let text = drawn.names()[1];
             assert!(
-                text.starts_with("192.0.2.24 ") && text.contains(reason),
+                text.starts_with("192.0.2.24:62374 ") && text.contains(reason),
                 "{text}"
             );
-            assert!(drawn.has(CAPTURE_RUNS) && drawn.has("End Cast"));
+            assert!(drawn.has(CAPTURE_RUNS) && drawn.has("Stop Cast"));
             assert!(!drawn.has("Stop"));
             let highlighted = drawn.button("Pair Again").0 == super::super::ACCENT;
             assert_eq!(highlighted, heading != "Receiver Identity Changed");
@@ -2585,22 +2570,22 @@ mod tests {
         let drawn = draw(&ctx, &mut panel, vec![]);
         assert_eq!(drawn.names()[0], "Connecting to the receiver");
         assert!(drawn.has("Stop"));
-        assert!(!drawn.has("Connection PIN") && !drawn.has("End Cast"));
+        assert!(!drawn.has("Connection PIN") && !drawn.has("Stop Cast"));
     }
 
     #[test]
-    fn the_pin_prompt_groups_verify_with_the_field_and_ends_with_a_red_end_cast() {
+    fn the_pin_prompt_groups_verify_with_the_field_and_ends_with_a_red_stop_cast() {
         let ctx = egui::Context::default();
         super::super::theme(&ctx);
         let mut panel = SendPanel::default();
         let mut decisions = panel.share("https://192.0.2.24:8443");
         panel.progress(Status::PinRequired);
 
-        // The field fills the row up to Verify, and End Cast sits below
+        // The field fills the row up to Verify, and Stop Cast sits below
         // them, in red, at the card's far edge.
         let drawn = draw(&ctx, &mut panel, vec![]);
         let (verify_fill, verify) = drawn.button("Verify");
-        let (end_fill, end) = drawn.button("End Cast");
+        let (end_fill, end) = drawn.button("Stop Cast");
         let field = drawn
             .fills
             .iter()
@@ -2617,14 +2602,18 @@ mod tests {
             assert!(rect.left() >= 0.0 && rect.right() <= NARROW, "{text}");
         }
 
-        // A wrong PIN shows why between the field and End Cast.
+        // A failed paste during the PIN prompt shows its note until submitted.
+        panel.pasted(Err("No text on the clipboard".into()));
+        assert!(draw(&ctx, &mut panel, vec![]).has("No text on the clipboard"));
+
+        // A wrong PIN shows why between the field and Stop Cast.
         panel.progress(Status::WrongPin);
         let drawn = draw(&ctx, &mut panel, vec![]);
         let error = drawn.at(WRONG_PIN);
-        assert!(error.top() > field.bottom() && error.bottom() < drawn.at("End Cast").top());
+        assert!(error.top() > field.bottom() && error.bottom() < drawn.at("Stop Cast").top());
         assert!(error.right() <= NARROW);
 
-        // A rejection refocuses the field. Tab visits Verify, then End Cast.
+        // A rejection refocuses the field. Tab visits Verify, then Stop Cast.
         let mut focused = Vec::new();
         for _ in 0..2 {
             let input = egui::RawInput {
@@ -2644,7 +2633,7 @@ mod tests {
             focused,
             [
                 (egui::Role::Button, Some("Verify".into())),
-                (egui::Role::Button, Some("End Cast".into())),
+                (egui::Role::Button, Some("Stop Cast".into())),
             ]
         );
 
@@ -2699,7 +2688,7 @@ mod tests {
             assert_eq!(ctx.memory(|memory| memory.focused()), None);
             draw(&ctx, &mut panel, vec![key(Key::Enter)]);
             assert!(!panel.stopping() && decisions.try_recv().is_err());
-            // End Cast is the first tab stop.
+            // Stop Cast is the first tab stop.
             draw(&ctx, &mut panel, vec![key(Key::Tab)]);
         }
         draw(&ctx, &mut panel, vec![key(Key::Enter)]);
@@ -2815,7 +2804,7 @@ mod tests {
                 .unwrap()
         };
         // Stacked, they keep the order they read in side by side.
-        let (pair, end) = (rect("Pair Again"), rect("End Cast"));
+        let (pair, end) = (rect("Pair Again"), rect("Stop Cast"));
         assert!(pair.top() > end.bottom());
         assert!((pair.center().x - end.center().x).abs() <= 0.5);
         output.drop_without_applying_deltas();
@@ -2887,7 +2876,7 @@ mod tests {
         panel.set_background(report(Status::SessionLost));
         let drawn = draw(&ctx, &mut panel, vec![]);
         assert_eq!(drawn.names()[0], "Connection Lost");
-        assert!(drawn.has("Pair Again") && drawn.has("End Cast"));
+        assert!(drawn.has("Pair Again") && drawn.has("Stop Cast"));
     }
 
     #[test]

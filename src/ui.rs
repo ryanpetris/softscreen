@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
@@ -171,7 +172,7 @@ pub struct Ui {
     /// six digits, and goes back to the PIN in use when the field loses
     /// focus.
     pin_draft: String,
-    pin_error: Option<&'static str>,
+    pin_error: Option<Cow<'static, str>>,
     /// Shows the PIN over incoming video until the session ends.
     show_pin: bool,
     window_size: Option<[u32; 2]>,
@@ -330,6 +331,16 @@ impl Ui {
 
     pub(crate) fn role(&self) -> Role {
         self.role
+    }
+
+    /// Shows why a paste into the focused text field failed: in Cast's
+    /// card, or under Receive's PIN field, its only text field.
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn paste_failed(&mut self, error: crate::platform::casting::Error) {
+        match self.role {
+            Role::Cast => self.send.pasted(Err(error)),
+            Role::Receive => self.pin_error = Some(error.to_string().into()),
+        }
     }
 
     /// Takes the latest receivers discovery found nearby.
@@ -858,13 +869,7 @@ impl Ui {
                 .then(|| cast_readout(&ctx, top, self.send.stats()));
             self.cast_card(ui, top == 0.0, readout);
         } else if mode.is_none() {
-            // The text stays clear of the space the immersive bar takes.
-            let bottom = if top == 0.0 {
-                rect.bottom() - BAR_MARGIN - BAR_HEIGHT - PANEL_MARGIN
-            } else {
-                rect.bottom()
-            };
-            self.idle_text(ui, rect.center() + vec2(0.0, top / 2.0), bottom);
+            self.idle_card(ui, top == 0.0);
         } else if self.settings.stats
             && let Some(mode) = mode
             && let Some(toggled) =
@@ -1259,49 +1264,18 @@ impl Ui {
         }
     }
 
-    /// Shows the cast setup, or the cast in progress, in a card centered
-    /// below the header and clear of `readout` or the space reserved for the
-    /// immersive bar. The card scrolls when the window is short.
+    /// Shows the cast setup, or the cast in progress, in a `card`.
     fn cast_card(&mut self, ui: &mut egui::Ui, immersive: bool, readout: Option<Rect>) {
-        let mut area = ui.available_rect_before_wrap();
-        if immersive {
-            area.max.y = (area.max.y - BAR_MARGIN - BAR_HEIGHT).max(area.min.y);
-        }
-        let card_width = DIALOG_WIDTH.min(area.width() - 2.0 * PANEL_MARGIN);
-        if let Some(readout) = readout
-            && area.center().x - card_width / 2.0 < readout.right() + PANEL_MARGIN
-        {
-            area.min.y = area.min.y.max(readout.bottom()).min(area.max.y);
-        }
-        let offset = area.center() - ui.ctx().content_rect().center();
-        // The card's border lies outside its padding.
-        let inset = 2.0 * (DIALOG_PADDING + HAIRLINE.width);
-        let width = card_width - inset;
-        let height = area.height() - 2.0 * PANEL_MARGIN - inset;
         let (send, shell) = (&mut self.send, self.shell);
         let yielding = self.yielding.is_some();
-        let confirming = self.confirm.is_some();
-        egui::Area::new(Id::unique("cast"))
-            .order(Order::Middle)
-            .anchor(Align2::CENTER_CENTER, offset)
-            .show(ui.ctx(), |ui| {
-                if confirming {
-                    hold(ui);
-                }
-                dialog_frame().shadow(SHADOW).show(ui, |ui| {
-                    ui.set_width(width.max(0.0));
-                    // An area's content starts each pass at the area's last
-                    // size, so the card's height is set rather than inherited.
-                    ui.set_max_height(height.max(0.0));
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if yielding {
-                            status_title(ui, Mark::Busy, "Stopping the receiver");
-                        } else {
-                            send.controls(ui, shell);
-                        }
-                    });
-                });
-            });
+        let held = self.confirm.is_some();
+        card(ui, Id::unique("cast"), immersive, readout, held, |ui| {
+            if yielding {
+                status_title(ui, Mark::Busy, "Stopping the receiver");
+            } else {
+                send.controls(ui, shell);
+            }
+        });
     }
 
     /// Asks before a role switch ends a share, with the way back first and
@@ -1435,150 +1409,48 @@ impl Ui {
         }
     }
 
-    /// Draws what the receiver shows without video: its name, address, and
-    /// PIN while it waits, with why the last session ended below them, or
-    /// why no video shows. A cast the receiver cannot play ends with a
-    /// notice in a card. The text centers on `center`, rising when needed
-    /// to end above `bottom` but not past the top.
-    fn idle_text(&self, ui: &egui::Ui, center: egui::Pos2, bottom: f32) {
-        let size = |desktop: f32, mobile: f32| {
-            FontId::proportional(if self.shell == Shell::Mobile {
-                mobile
-            } else {
-                desktop
-            })
-        };
-        let body = || FontId::proportional(18.0);
-        // Each line with its font, color, and space above it.
-        let mut lines: Vec<(String, FontId, Color32, f32)> = Vec::new();
-        // The index of the first line in the notice card, which holds the
-        // remaining lines.
-        let mut card = None;
-        let mut error_lines =
-            |lines: &mut Vec<_>, error: &String, font, color, gap| match incompatible_cast(error) {
-                Some((heading, detail)) => {
-                    card = Some(lines.len());
-                    lines.push((heading.to_owned(), size(16.0, 15.0), TEXT, gap));
-                    lines.push((detail.to_owned(), size(14.0, 13.0), MUTED, 2.0));
+    /// Shows in a `card` what the receiver shows without video: its name,
+    /// address, and PIN while it waits, with why the last session ended
+    /// below them, or why no video shows.
+    fn idle_card(&self, ui: &mut egui::Ui, immersive: bool) {
+        let held = self.confirm.is_some();
+        card(ui, Id::unique("idle"), immersive, None, held, |ui| {
+            match (self.session(), self.video_limit) {
+                (Session::Active(_), Some(limit)) => {
+                    status_title(ui, Mark::Warning, "Reduce sharing resolution");
+                    let detail = muted(ui, &format!("Maximum {limit} px per side"));
+                    announce(ui, &detail, egui::accesskit::Live::Polite);
                 }
-                None => lines.push((error.clone(), font, color, gap)),
-            };
-        match (self.session(), self.video_limit) {
-            (Session::Active(_), Some(limit)) => lines.push((
-                format!("Reduce sharing resolution\nMaximum {limit} px per side"),
-                body(),
-                TEXT,
-                0.0,
-            )),
-            (Session::Active(_), None) => {
-                lines.push(("Waiting for video".into(), body(), TEXT, 0.0))
+                (Session::Active(_), None) => status_title(ui, Mark::Busy, "Waiting for video"),
+                (Session::Waiting, _) => match (&self.status.error, &self.status.endpoint) {
+                    (Some(error), None) => status_title(ui, Mark::Warning, error),
+                    (None, None) => status_title(ui, Mark::Busy, "Waiting for a sender"),
+                    (error, Some(endpoint)) => {
+                        ui.vertical_centered(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            title(ui, self.access.device_name());
+                            let address = RichText::new(receiver_address(&endpoint.url));
+                            ui.add(egui::Label::new(address.color(WEAK)).wrap());
+                            if let Some(pin) = self.access.active_pin() {
+                                ui.add_space(16.0);
+                                ui.label(RichText::new("Connection PIN").size(12.0).color(WEAK));
+                                // As large as fits the card.
+                                let pin = spaced(pin);
+                                let font = FontId::proportional(72.0);
+                                let natural = ui.painter().layout_no_wrap(pin.clone(), font, TEXT);
+                                let scale = (ui.available_width() / natural.size().x).min(1.0);
+                                let size = (72.0 * scale).floor();
+                                ui.label(RichText::new(pin).size(size).color(TEXT));
+                            }
+                        });
+                        if let Some(error) = error {
+                            ui.add_space(12.0);
+                            error_note(ui, error);
+                        }
+                    }
+                },
             }
-            (Session::Waiting, _) => match (&self.status.error, &self.status.endpoint) {
-                (Some(error), None) => error_lines(&mut lines, error, body(), TEXT, 0.0),
-                (None, None) => lines.push(("Waiting for a sender".into(), body(), TEXT, 0.0)),
-                (error, Some(endpoint)) => {
-                    let name = self.access.device_name().to_owned();
-                    lines.push((name, size(28.0, 22.0), TEXT, 0.0));
-                    let address = receiver_address(&endpoint.url).to_owned();
-                    lines.push((address, size(16.0, 14.0), WEAK, 4.0));
-                    if let Some(pin) = self.access.active_pin() {
-                        let gap = if self.shell == Shell::Mobile {
-                            24.0
-                        } else {
-                            30.0
-                        };
-                        lines.push((
-                            "Connection PIN".into(),
-                            FontId::proportional(12.0),
-                            WEAK,
-                            gap,
-                        ));
-                        lines.push((spaced(pin), size(72.0, 54.0), TEXT, 4.0));
-                    }
-                    if let Some(error) = error {
-                        error_lines(&mut lines, error, size(16.0, 14.0), WEAK, 24.0);
-                    }
-                }
-            },
-        }
-        let area = ui.max_rect();
-        let width = (area.width() - 48.0).max(0.0);
-        let padding = vec2(16.0, 12.0);
-        let layout = |width: f32| -> Vec<_> {
-            lines
-                .iter()
-                .enumerate()
-                .map(|(index, (text, font, color, gap))| {
-                    let inset = if card.is_some_and(|first| index >= first) {
-                        2.0 * padding.x
-                    } else {
-                        0.0
-                    };
-                    let wrap = (width - inset).max(0.0);
-                    let mut job =
-                        egui::text::LayoutJob::simple(text.clone(), font.clone(), *color, wrap);
-                    if index == 0 && card.is_some_and(|first| first > 0) {
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(wrap);
-                    }
-                    job.halign = Align::Center;
-                    (ui.painter().layout_job(job), *gap)
-                })
-                .collect()
-        };
-        let height = |galleys: &[(Arc<egui::Galley>, f32)]| -> f32 {
-            galleys
-                .iter()
-                .map(|(galley, gap)| galley.size().y + gap)
-                .sum()
-        };
-        // Draws a column centered on `x` whose card, if any, starts at
-        // `card`. It rises to end above `bottom` but stays below the top.
-        let column = |galleys: &[(Arc<egui::Galley>, f32)], card: Option<usize>, x: f32| {
-            let total = height(galleys) + card.map_or(0.0, |_| 2.0 * padding.y);
-            let mut y = (center.y - total / 2.0).min(bottom - total).max(area.top());
-            for (index, (galley, gap)) in galleys.iter().enumerate() {
-                y += gap;
-                if card == Some(index) {
-                    let inside = &galleys[index..];
-                    let width = inside
-                        .iter()
-                        .map(|(galley, _)| galley.size().x)
-                        .fold(0.0, f32::max);
-                    let size = vec2(width, height(inside) - gap) + 2.0 * padding;
-                    ui.painter().rect(
-                        Rect::from_min_size(pos2(x - size.x / 2.0, y), size),
-                        12,
-                        RAISED,
-                        Stroke::new(BORDER.width, Color32::from_white_alpha(14)),
-                        StrokeKind::Inside,
-                    );
-                    y += padding.y;
-                }
-                ui.painter().galley(pos2(x, y), galley.clone(), TEXT);
-                y += galley.size().y;
-            }
-        };
-        let galleys = layout(width);
-        // A landscape window too short for the notice below the details
-        // shows it beside them.
-        let beside = card.filter(|&first| {
-            first > 0
-                && area.width() > area.height()
-                && height(&galleys) + 2.0 * padding.y > bottom - area.top()
         });
-        match beside {
-            Some(first) => {
-                let gap = 24.0;
-                let width = (width - gap) / 2.0;
-                let mut galleys = layout(width);
-                galleys[first].1 = 0.0;
-                let (details, notice) = galleys.split_at(first);
-                let offset = (width + gap) / 2.0;
-                column(details, None, center.x - offset);
-                column(notice, Some(0), center.x + offset);
-            }
-            None => column(&galleys, card, center.x),
-        }
     }
 
     /// Whether the PIN shows over incoming video. It stays after the menu
@@ -1636,11 +1508,13 @@ impl Ui {
             }
         });
         match self.session() {
-            Session::Waiting => {
-                let status = self.status.error.as_deref();
-                let status = RichText::new(status.unwrap_or("Waiting for a sender"));
-                ui.add(egui::Label::new(status.color(MUTED)).wrap());
-            }
+            Session::Waiting => match &self.status.error {
+                Some(error) => error_note(ui, error),
+                None => {
+                    let shown = muted(ui, "Waiting for a sender");
+                    announce(ui, &shown, egui::accesskit::Live::Polite);
+                }
+            },
             Session::Active(id) => {
                 ui.add_space(4.0);
                 let disconnect = inset_frame()
@@ -1654,6 +1528,7 @@ impl Ui {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().interact_size.y = ROW_HEIGHT;
                         ui.horizontal(|ui| {
+                            paint_mark(ui, Mark::Live, 16.0);
                             ui.label(RichText::new("Session active").color(MUTED));
                             let layout = egui::Layout::right_to_left(Align::Center);
                             ui.with_layout(layout, |ui| {
@@ -1719,21 +1594,20 @@ impl Ui {
                     &mut self.pin_draft,
                     PinField::Receive,
                     width,
-                    self.pin_error.is_some(),
-                    |edit| edit.char_limit(6),
+                    self.pin_error.as_deref(),
+                    |edit| edit,
                 )
                 .labelled_by(label.id);
                 if field.changed() {
                     self.pin_error = match Pin::parse(&self.pin_draft) {
                         Some(pin) => {
-                            self.access.set_pin(&mut self.settings, pin);
-                            changed = true;
+                            if self.access.active_pin() != Some(pin) {
+                                self.access.set_pin(&mut self.settings, pin);
+                                changed = true;
+                            }
                             None
                         }
-                        None if self.pin_draft.bytes().all(|b| b.is_ascii_digit()) => {
-                            Some("Enter six digits.")
-                        }
-                        None => Some("Use digits only."),
+                        None => Some("Enter six digits.".into()),
                     };
                 } else if !field.has_focus() {
                     self.pin_draft = active_pin(&self.access);
@@ -1746,12 +1620,12 @@ impl Ui {
                             changed = true;
                             None
                         }
-                        Err(_) => Some("Cannot make a new PIN."),
+                        Err(_) => Some("Cannot make a new PIN.".into()),
                     };
                 }
             });
         });
-        if let Some(error) = self.pin_error {
+        if let Some(error) = &self.pin_error {
             failure(ui, error);
         }
         ui.add_space(4.0);
@@ -2506,13 +2380,16 @@ impl PinField {
 }
 
 /// Shows a `field` for a PIN with its digits spaced apart, and the fourth
-/// further from the third, as the receiver shows its PIN.
+/// further from the third, as the receiver shows its PIN. The field keeps
+/// only digits, up to six, so a PIN pasted as the receiver shows it, with a
+/// space in the middle, fits. While the PIN is wrong, the field is outlined
+/// in the error color and describes the `error` to assistive technology.
 fn pin_field(
     ui: &mut egui::Ui,
     pin: &mut String,
     kind: PinField,
     width: f32,
-    wrong: bool,
+    error: Option<&str>,
     setup: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
 ) -> egui::Response {
     // The spacing goes before a glyph.
@@ -2530,10 +2407,44 @@ fn pin_field(
         }
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
+    let id = kind.id();
+    let before = pin.clone();
+    let before_cursor = matches!(kind, PinField::Receive)
+        .then(|| {
+            egui::TextEdit::load_state(ui.ctx(), id).and_then(|state| state.cursor.char_range())
+        })
+        .flatten();
     let edit = egui::TextEdit::singleline(pin)
-        .id(kind.id())
+        .id(id)
+        .char_limit(32)
         .layouter(&mut digits);
-    let response = field(ui, setup(edit), width, wrong);
+    let response = field(ui, setup(edit), width, error.is_some());
+    if response.changed() {
+        let typed = pin.len();
+        pin.retain(|c| c.is_ascii_digit());
+        if matches!(kind, PinField::Receive) && before.len() == 6 && pin.len() > 6 {
+            *pin = before;
+            if let Some(range) = before_cursor
+                && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+            {
+                state.cursor.set_char_range(Some(range));
+                state.store(ui.ctx(), id);
+            }
+        } else {
+            pin.truncate(6);
+        }
+        if pin.len() != typed {
+            // The field drew what was typed, so it draws again without what
+            // it dropped.
+            ui.ctx().request_repaint();
+        }
+    }
+    if let Some(error) = error
+        && ui.ctx().has_accesskit_node(response.id)
+    {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(error));
+    }
     #[cfg(target_os = "android")]
     ui.ctx()
         .data_mut(|data| data.insert_temp(response.id, kind));
@@ -2541,9 +2452,9 @@ fn pin_field(
 }
 
 #[cfg(target_os = "android")]
-pub(crate) fn focused_pin_field(ctx: &egui::Context) -> Option<PinField> {
-    let id = ctx.memory(|memory| memory.focused())?;
-    ctx.data(|data| data.get_temp::<PinField>(id))
+pub(crate) fn focused_pin_field(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.focused())
+        .is_some_and(|id| ctx.data(|data| data.get_temp::<PinField>(id).is_some()))
 }
 
 /// Shows why an entry failed.
@@ -2576,26 +2487,115 @@ fn title(ui: &mut egui::Ui, text: &str) -> egui::Response {
 fn status_title(ui: &mut egui::Ui, mark: Mark, text: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let width = if mark == Mark::Warning { 20.0 } else { 16.0 };
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
-        match mark {
-            Mark::Busy => egui::Spinner::new().color(ACCENT).paint_at(
-                ui,
-                Rect::from_center_size(rect.center(), vec2(width, width)),
-            ),
-            Mark::Live => {
-                ui.painter().circle_filled(rect.center(), 5.0, ACCENT);
-            }
-            Mark::Warning => {
-                let font = FontId::new(width, FontFamily::Name(ICON_FONT.into()));
-                let center = Align2::CENTER_CENTER;
-                ui.painter()
-                    .text(rect.center(), center, WARNING, font, ERROR);
-            }
-        }
+        paint_mark(ui, mark, 24.0);
         let shown = title(ui, text);
         announce(ui, &shown, egui::accesskit::Live::Polite);
     });
+}
+
+/// Shows `mark` centered in a space `height` tall.
+fn paint_mark(ui: &mut egui::Ui, mark: Mark, height: f32) {
+    let width = if mark == Mark::Warning { 20.0 } else { 16.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    match mark {
+        Mark::Busy => egui::Spinner::new().color(ACCENT).paint_at(
+            ui,
+            Rect::from_center_size(rect.center(), vec2(width, width)),
+        ),
+        Mark::Live => {
+            ui.painter().circle_filled(rect.center(), 5.0, ACCENT);
+        }
+        Mark::Warning => {
+            let font = FontId::new(width, FontFamily::Name(ICON_FONT.into()));
+            let center = Align2::CENTER_CENTER;
+            ui.painter()
+                .text(rect.center(), center, WARNING, font, ERROR);
+        }
+    }
+}
+
+/// Shows `contents` in a rounded banner under a card's title.
+fn note_frame(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(4.0);
+    Frame::new()
+        .fill(Color32::from_black_alpha(70))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            contents(ui);
+        });
+}
+
+/// Shows the result of the last attempt, if any, under a card's title.
+fn note(ui: &mut egui::Ui, message: &str) {
+    if message.is_empty() {
+        return;
+    }
+    note_frame(ui, |ui| {
+        let shown = ui.add(egui::Label::new(message).wrap());
+        announce(ui, &shown, egui::accesskit::Live::Polite);
+    });
+}
+
+/// Shows why the receiver's last session ended in a `note`, with a warning
+/// for a cast the receiver cannot play.
+fn error_note(ui: &mut egui::Ui, error: &str) {
+    match incompatible_cast(error) {
+        Some((heading, detail)) => note_frame(ui, |ui| {
+            status_title(ui, Mark::Warning, heading);
+            let shown = muted(ui, detail);
+            announce(ui, &shown, egui::accesskit::Live::Polite);
+        }),
+        None => note(ui, error),
+    }
+}
+
+fn muted(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Label::new(RichText::new(text).color(MUTED)).wrap())
+}
+
+/// Shows `contents` in a card centered below the header and clear of
+/// `readout` or the space reserved for the immersive bar, disabled while
+/// `held` by a confirmation. The card scrolls when the window is short.
+fn card(
+    ui: &mut egui::Ui,
+    id: Id,
+    immersive: bool,
+    readout: Option<Rect>,
+    held: bool,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    let mut area = ui.available_rect_before_wrap();
+    if immersive {
+        area.max.y = (area.max.y - BAR_MARGIN - BAR_HEIGHT).max(area.min.y);
+    }
+    let card_width = DIALOG_WIDTH.min(area.width() - 2.0 * PANEL_MARGIN);
+    if let Some(readout) = readout
+        && area.center().x - card_width / 2.0 < readout.right() + PANEL_MARGIN
+    {
+        area.min.y = area.min.y.max(readout.bottom()).min(area.max.y);
+    }
+    let offset = area.center() - ui.ctx().content_rect().center();
+    // The card's border lies outside its padding.
+    let inset = 2.0 * (DIALOG_PADDING + HAIRLINE.width);
+    let width = card_width - inset;
+    let height = area.height() - 2.0 * PANEL_MARGIN - inset;
+    egui::Area::new(id)
+        .order(Order::Middle)
+        .anchor(Align2::CENTER_CENTER, offset)
+        .show(ui.ctx(), |ui| {
+            if held {
+                hold(ui);
+            }
+            dialog_frame().shadow(SHADOW).show(ui, |ui| {
+                ui.set_width(width.max(0.0));
+                // An area's content starts each pass at the area's last
+                // size, so the card's height is set rather than inherited.
+                ui.set_max_height(height.max(0.0));
+                egui::ScrollArea::vertical().show(ui, contents);
+            });
+        });
 }
 
 /// This receiver's `host:port`, with the port even when it is the default
@@ -2604,13 +2604,12 @@ fn receiver_address(url: &str) -> &str {
     url.strip_prefix("https://").unwrap_or(url)
 }
 
-/// The receiver at `endpoint` as people type it: the address without the
-/// scheme, with the port only when it is not the default. Anything else
-/// shows as given.
+/// The receiver at `endpoint` as `host:port`, the way `receiver_address`
+/// shows it. Anything else shows as given.
 fn short_address(endpoint: &str) -> String {
     let endpoint = endpoint.trim();
     if let Ok(addr) = crate::sender::address(endpoint) {
-        return socket_label(addr);
+        return addr.to_string();
     }
     match endpoint.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => {
@@ -2619,19 +2618,6 @@ fn short_address(endpoint: &str) -> String {
         _ => endpoint,
     }
     .to_owned()
-}
-
-/// `addr` as `short_address` shows it.
-fn socket_label(addr: std::net::SocketAddr) -> String {
-    if addr.port() != crate::DEFAULT_PORT {
-        return addr.to_string();
-    }
-    match addr {
-        std::net::SocketAddr::V6(addr) if addr.scope_id() != 0 => {
-            format!("{}%{}", addr.ip(), addr.scope_id())
-        }
-        _ => addr.ip().to_string(),
-    }
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -4455,7 +4441,7 @@ mod tests {
         pass(&mut ui, vec![]);
         let (_, texts) = pass(&mut ui, vec![]);
         // The question names the receiver the app knows.
-        let message = "Switching to Receive ends the cast to 192.0.2.24.";
+        let message = "Switching to Receive ends the cast to 192.0.2.24:62374.";
         assert!(texts.iter().any(|(text, _)| text == message), "{texts:?}");
         let dialog = ctx
             .memory(|memory| memory.area_rect(Id::unique("confirm")))
@@ -4750,18 +4736,36 @@ mod tests {
         texts
     }
 
-    fn idle_texts(ui: &Ui) -> Vec<String> {
+    /// Draws the idle card for a few passes in a window of `size`, below the
+    /// header or above the immersive bar, returning the visible texts top to
+    /// bottom, without the marks before titles, and the card's rect.
+    fn idle_pass(ui: &Ui, size: egui::Vec2, immersive: bool) -> (Vec<(String, Rect)>, Rect) {
         let ctx = egui::Context::default();
         theme(&ctx);
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 480.0))),
-            ..Default::default()
-        };
-        let output = ctx.run_ui(input, |root| ui.idle_text(root, pos2(320.0, 240.0), 480.0));
-        let texts = texts_of(output);
-        // Each line is centered on the screen.
+        let mut result = (Vec::new(), Rect::NOTHING);
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |root| {
+                if !immersive {
+                    root.allocate_space(vec2(size.x, HEADER_HEIGHT));
+                }
+                ui.idle_card(root, immersive);
+            });
+            let mut texts = texts_of(output);
+            texts.retain(|(text, _)| text != WARNING);
+            let card = ctx.memory(|memory| memory.area_rect(Id::unique("idle")));
+            result = (texts, card.unwrap_or(Rect::NOTHING));
+        }
+        result
+    }
+
+    fn idle_texts(ui: &Ui) -> Vec<String> {
+        let (texts, card) = idle_pass(ui, vec2(640.0, 480.0), false);
         for (text, rect) in &texts {
-            assert!((rect.center().x - 320.0).abs() < 2.0, "{text}: {rect:?}");
+            assert!(card.contains_rect(*rect), "{text}: {rect:?} {card:?}");
         }
         texts.into_iter().map(|(text, _)| text).collect()
     }
@@ -4787,16 +4791,46 @@ mod tests {
             ui.set_status(waiting(&format!("https://{shown}")));
             assert_eq!(idle_texts(&ui), ["Meeting Room", shown]);
         }
-
-        ui.set_status(Status {
-            error: Some("Cannot listen on port 8443".into()),
-            ..Default::default()
-        });
-        assert_eq!(idle_texts(&ui), ["Cannot listen on port 8443"]);
     }
 
     #[test]
-    fn a_reachable_receiver_keeps_its_details_below_a_session_error() {
+    fn the_receiver_card_centers_a_pin_that_fits_desktop_and_mobile() {
+        let mut ui = test_ui();
+        ui.set_status(waiting("https://192.0.2.24:62374"));
+        let mut sizes = Vec::new();
+        for (shell, size, immersive) in [
+            (Shell::Custom, vec2(1280.0, 720.0), false),
+            (Shell::Mobile, vec2(360.0, 640.0), true),
+            (Shell::Mobile, vec2(320.0, 568.0), true),
+        ] {
+            ui.shell = shell;
+            let case = format!("{shell:?} {size:?}");
+            let (texts, card) = idle_pass(&ui, size, immersive);
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
+            let bar = size.y - BAR_MARGIN - BAR_HEIGHT;
+            assert!(screen.contains_rect(card), "{case}: {card:?}");
+            if immersive {
+                assert!(card.bottom() <= bar, "{case}: {card:?}");
+            } else {
+                assert!(card.top() >= HEADER_HEIGHT, "{case}: {card:?}");
+            }
+            let inside = card.shrink(DIALOG_PADDING);
+            for (text, rect) in &texts {
+                assert!(inside.contains_rect(*rect), "{case} {text}: {rect:?}");
+                assert!(
+                    (rect.center().x - card.center().x).abs() < 2.0,
+                    "{case} {text}"
+                );
+            }
+            let pin = texts.iter().find(|(text, _)| text == "048 213").unwrap().1;
+            sizes.push(pin.height());
+        }
+        // The PIN shrinks only where the card is too narrow for it.
+        assert!(sizes[0] > sizes[2], "{sizes:?}");
+    }
+
+    #[test]
+    fn a_reachable_receiver_keeps_its_details_above_a_session_error() {
         let url = "https://[2001:db8::24]:8443";
         let shown = "[2001:db8::24]:8443";
         let error = "The sender disconnected.";
@@ -4813,32 +4847,29 @@ mod tests {
         assert_eq!(idle_texts(&ui), ["Meeting Room", shown, error]);
     }
 
-    /// The texts and the filled rectangles of one idle pass in a window of
-    /// `size` whose immersive bar takes the space below `bar`.
-    fn idle_pass(ui: &Ui, size: egui::Vec2, bar: f32) -> (Vec<(String, Rect)>, Vec<Rect>) {
-        let ctx = egui::Context::default();
-        theme(&ctx);
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+    #[test]
+    fn the_receiver_card_says_why_no_video_shows() {
+        let mut ui = test_ui();
+        assert_eq!(idle_texts(&ui), ["Waiting for a sender"]);
+        ui.set_status(Status {
+            error: Some("Cannot listen on port 8443".into()),
             ..Default::default()
-        };
-        let bottom = bar - PANEL_MARGIN;
-        let output = ctx.run_ui(input, |root| {
-            ui.idle_text(root, (size / 2.0).to_pos2(), bottom)
         });
-        let rects = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect) => Some(rect.rect),
-                _ => None,
-            })
-            .collect();
-        (texts_of(output), rects)
+        assert_eq!(idle_texts(&ui), ["Cannot listen on port 8443"]);
+        ui.set_status(Status {
+            session: Session::Active(4),
+            ..waiting("https://192.0.2.24:62374")
+        });
+        assert_eq!(idle_texts(&ui), ["Waiting for video"]);
+        ui.video_limit = Some(1920);
+        assert_eq!(
+            idle_texts(&ui),
+            ["Reduce sharing resolution", "Maximum 1920 px per side"]
+        );
     }
 
     #[test]
-    fn an_incompatible_cast_shows_a_notice_card_below_the_details() {
+    fn an_incompatible_cast_shows_a_warning_note_below_the_details() {
         let (heading, detail) = incompatible_cast(crate::media::INCOMPATIBLE_CAST).unwrap();
         assert_eq!(heading, "Incompatible Cast");
         assert_eq!(
@@ -4846,110 +4877,60 @@ mod tests {
             "The receiver does not support the video or audio format."
         );
         let mut ui = test_ui();
-        for (shell, size) in [
-            (Shell::Mobile, vec2(360.0, 640.0)),
-            (Shell::Mobile, vec2(640.0, 360.0)),
-            (Shell::Custom, vec2(1280.0, 720.0)),
+        ui.set_status(Status {
+            error: Some(crate::media::INCOMPATIBLE_CAST.into()),
+            ..waiting("https://192.0.2.24:62374")
+        });
+        for (shell, size, immersive) in [
+            (Shell::Mobile, vec2(360.0, 640.0), true),
+            (Shell::Custom, vec2(1280.0, 720.0), false),
         ] {
             ui.shell = shell;
             for required in [true, false] {
                 let case = format!("{shell:?} {size:?} PIN {required}");
                 ui.access.set_required(&mut ui.settings, required);
-                ui.set_status(Status {
-                    error: Some(crate::media::INCOMPATIBLE_CAST.into()),
-                    ..waiting("https://192.0.2.24:62374")
-                });
-                let bar = size.y - BAR_MARGIN - BAR_HEIGHT;
-                let (texts, rects) = idle_pass(&ui, size, bar);
-                let details = if required {
-                    &[
-                        "Meeting Room",
-                        "192.0.2.24:62374",
-                        "Connection PIN",
-                        "048 213",
-                    ][..]
-                } else {
-                    &["Meeting Room", "192.0.2.24:62374"][..]
-                };
+                let (texts, card) = idle_pass(&ui, size, immersive);
                 let shown: Vec<_> = texts.iter().map(|(text, _)| text.as_str()).collect();
-                assert_eq!(shown[..shown.len() - 2], *details, "{case}");
-                assert_eq!(shown[shown.len() - 2..], [heading, detail], "{case}");
-                let [card] = rects[..] else {
-                    panic!("{case}: {rects:?}");
-                };
-                let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
-                assert!(screen.shrink(16.0).contains_rect(card), "{case}: {card:?}");
-                assert!(card.bottom() < bar, "{case}: {card:?}");
-                let (above, notice) = texts.split_at(texts.len() - 2);
-                for (text, rect) in notice {
-                    assert!(card.shrink(8.0).contains_rect(*rect), "{case}: {text}");
-                }
-                for (text, rect) in above {
-                    assert!(screen.contains_rect(*rect), "{case}: {text}");
-                    assert!(rect.bottom() < card.top(), "{case}: {text}");
+                let details = if required { 4 } else { 2 };
+                assert_eq!(shown.len(), details + 2, "{case}: {shown:?}");
+                assert_eq!(shown[details..], [heading, detail], "{case}");
+                for (text, rect) in &texts {
+                    assert!(card.contains_rect(*rect), "{case} {text}");
                 }
             }
         }
 
+        // A long name wraps, and a short window scrolls the card, which
+        // stays clear of the header.
         ui.shell = Shell::Mobile;
         ui.access = Access::test(&"Long meeting room name ".repeat(12), Pin::parse("048213"));
-        ui.set_status(Status {
-            error: Some(crate::media::INCOMPATIBLE_CAST.into()),
-            ..waiting("https://192.0.2.24:62374")
-        });
-        for height in [320.0, 220.0] {
-            let size = vec2(640.0, height);
-            let bar = size.y - BAR_MARGIN - BAR_HEIGHT;
-            let (texts, rects) = idle_pass(&ui, size, bar);
-            let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
-            let [card] = rects[..] else {
-                panic!("{height}: {rects:?}");
-            };
-            assert!(screen.contains_rect(card), "{height}: {card:?}");
-            assert!(card.bottom() < bar, "{height}: {card:?}");
-            assert_eq!(texts.len(), 6, "{height}");
-            for (index, (text, rect)) in texts.iter().enumerate() {
-                assert!(screen.contains_rect(*rect), "{height} {text}: {rect:?}");
-                assert!(rect.bottom() < bar, "{height} {text}: {rect:?}");
-                if [heading, detail].contains(&text.as_str()) {
-                    assert!(card.shrink(8.0).contains_rect(*rect), "{height} {text}");
-                } else {
-                    assert!(!card.intersects(*rect), "{height} {text}");
-                }
-                for (other, next) in &texts[index + 1..] {
-                    assert!(!rect.intersects(*next), "{height} {text} {other}");
-                }
-            }
-        }
-
-        // Any other error keeps its plain line without a card.
-        ui.set_status(Status {
-            error: Some("The sender disconnected.".into()),
-            ..waiting("https://192.0.2.24:62374")
-        });
-        assert_eq!(idle_pass(&ui, vec2(640.0, 480.0), 480.0).1, []);
-        ui.set_status(Status {
-            error: Some(crate::media::INCOMPATIBLE_CAST.into()),
-            ..Default::default()
-        });
-        assert_eq!(idle_texts(&ui), [heading, detail]);
+        let size = vec2(640.0, 220.0);
+        let (texts, card) = idle_pass(&ui, size, false);
+        let screen = Rect::from_min_size(pos2(0.0, HEADER_HEIGHT), size);
+        assert!(screen.contains_rect(card), "{card:?}");
+        let name = &texts[0];
+        assert!(
+            name.1.width() <= card.width() && name.1.height() > 40.0,
+            "{name:?}"
+        );
+        assert!(!texts.iter().any(|(text, _)| text == detail), "{texts:?}");
     }
 
     #[test]
-    fn addresses_leave_out_the_scheme_and_the_default_port() {
+    fn addresses_show_the_host_and_port_without_the_scheme() {
         for (endpoint, shown) in [
-            ("https://192.0.2.24:62374", "192.0.2.24"),
-            ("https://192.0.2.24:62374/", "192.0.2.24"),
+            ("https://192.0.2.24:62374", "192.0.2.24:62374"),
+            ("https://192.0.2.24:62374/", "192.0.2.24:62374"),
             ("HTTPS://192.0.2.24:8443", "192.0.2.24:8443"),
-            ("https://[2001:db8::24]:62374", "2001:db8::24"),
+            ("https://[2001:db8::24]:62374", "[2001:db8::24]:62374"),
             ("https://[2001:db8::24]:8443", "[2001:db8::24]:8443"),
             ("https://screen.example:62374", "screen.example:62374"),
             ("https://screen.example:8443", "screen.example:8443"),
-            ("192.0.2.24:62374", "192.0.2.24"),
-            ("192.0.2.24", "192.0.2.24"),
-            ("2001:db8::24", "2001:db8::24"),
-            ("[2001:db8::24]", "2001:db8::24"),
-            ("https://[fe80::24%3]:62374", "fe80::24%3"),
+            ("192.0.2.24:62374", "192.0.2.24:62374"),
+            ("192.0.2.24", "192.0.2.24:62374"),
+            ("2001:db8::24", "[2001:db8::24]:62374"),
+            ("[2001:db8::24]", "[2001:db8::24]:62374"),
+            ("https://[fe80::24%3]:62374", "[fe80::24%3]:62374"),
             ("https://[fe80::24%3]:8443", "[fe80::24%3]:8443"),
             ("http://192.0.2.24:62374", "http://192.0.2.24:62374"),
         ] {
@@ -5081,10 +5062,11 @@ mod tests {
         keys(&ctx, &mut ui, &[egui::Key::End]);
         keys(&ctx, &mut ui, &[egui::Key::Backspace; 6]);
         type_digits(&ctx, &mut ui, "00");
-        assert_eq!(ui.pin_error, Some("Enter six digits."));
+        assert_eq!(ui.pin_error.as_deref(), Some("Enter six digits."));
+        // Anything but a digit is dropped.
         type_digits(&ctx, &mut ui, "x");
-        assert_eq!(ui.pin_error, Some("Use digits only."));
-        keys(&ctx, &mut ui, &[egui::Key::Backspace]);
+        assert_eq!(ui.pin_draft, "00");
+        assert_eq!(ui.pin_error.as_deref(), Some("Enter six digits."));
         type_digits(&ctx, &mut ui, "7");
         assert_eq!(pin_in_use(&ui).as_deref(), Some("048213"));
         assert!(saved.try_recv().is_err());
@@ -5092,23 +5074,134 @@ mod tests {
         assert_eq!(pin_in_use(&ui).as_deref(), Some("007319"));
         assert_eq!(ui.pin_error, None);
         assert!(saved.try_recv().is_ok());
-        // A seventh digit is refused.
+        // A seventh digit is refused at either end without saving again.
         type_digits(&ctx, &mut ui, "5");
         assert_eq!(ui.pin_draft, "007319");
+        assert!(saved.try_recv().is_err());
+        keys(&ctx, &mut ui, &[egui::Key::Home]);
+        type_digits(&ctx, &mut ui, "1");
+        assert_eq!(ui.pin_draft, "007319");
+        assert_eq!(pin_in_use(&ui).as_deref(), Some("007319"));
+        assert!(saved.try_recv().is_err());
+        keys(&ctx, &mut ui, &[egui::Key::End]);
 
         // Leaving an incomplete field puts back the PIN in use.
         keys(&ctx, &mut ui, &[egui::Key::Backspace]);
-        assert_eq!(ui.pin_error, Some("Enter six digits."));
+        assert_eq!(ui.pin_error.as_deref(), Some("Enter six digits."));
         menu_click(&ctx, &mut ui, pos2(300.0, 630.0));
         menu_pass(&ctx, &mut ui, vec![]);
-        assert_eq!((ui.pin_draft.as_str(), ui.pin_error), ("007319", None));
+        assert_eq!(
+            (ui.pin_draft.as_str(), ui.pin_error.as_deref()),
+            ("007319", None)
+        );
         assert_eq!(pin_in_use(&ui).as_deref(), Some("007319"));
+
+        // A PIN pasted as the receiver shows it applies with its digits.
+        menu_click(&ctx, &mut ui, field.center());
+        keys(&ctx, &mut ui, &[egui::Key::End]);
+        keys(&ctx, &mut ui, &[egui::Key::Backspace; 6]);
+        menu_pass(&ctx, &mut ui, vec![Event::Paste("731 905".into())]);
+        assert_eq!(ui.pin_draft, "731905");
+        assert_eq!(pin_in_use(&ui).as_deref(), Some("731905"));
+        assert_eq!(ui.pin_error, None);
+        assert!(saved.try_recv().is_ok());
 
         menu_press(&ctx, &mut ui, "New PIN");
         let fresh = pin_in_use(&ui).unwrap();
         assert_ne!(fresh, "007319");
         assert_eq!(ui.pin_draft, fresh);
         assert!(saved.try_recv().is_ok());
+    }
+
+    #[test]
+    fn the_receiver_pin_field_describes_its_error_and_a_failed_paste() {
+        let (mut ui, _saved) = saving_ui();
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        ctx.enable_accesskit();
+        let description = |ctx: &egui::Context, ui: &mut Ui| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 640.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |root| ui.receiver(root));
+            let tree = output.platform_output.accesskit_update.take().unwrap();
+            output.drop_without_applying_deltas();
+            let (_, field) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == egui::Role::TextInput)
+                .unwrap();
+            field.description().map(str::to_owned)
+        };
+        assert_eq!(description(&ctx, &mut ui), None);
+        let texts = menu_pass(&ctx, &mut ui, vec![]);
+        let field = texts.iter().find(|(text, _)| text == "048213").unwrap().1;
+        menu_click(&ctx, &mut ui, field.center());
+        keys(&ctx, &mut ui, &[egui::Key::End, egui::Key::Backspace]);
+        assert_eq!(
+            description(&ctx, &mut ui).as_deref(),
+            Some("Enter six digits.")
+        );
+
+        // A paste that fails while the field has focus says why under it.
+        ui.paste_failed("No text on the clipboard".into());
+        let texts = menu_pass(&ctx, &mut ui, vec![]);
+        assert!(
+            texts
+                .iter()
+                .any(|(text, _)| text == "No text on the clipboard")
+        );
+        assert_eq!(
+            description(&ctx, &mut ui).as_deref(),
+            Some("No text on the clipboard")
+        );
+    }
+
+    #[test]
+    fn the_receiver_menu_marks_a_live_session_and_notes_why_one_ended() {
+        let mut ui = test_ui();
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let pass = |ui: &mut Ui| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 640.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |root| ui.receiver(root));
+            let dots: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Circle(circle) if circle.fill == ACCENT => Some(circle.center),
+                    _ => None,
+                })
+                .collect();
+            (texts_of(output), dots)
+        };
+        ui.set_status(Status {
+            session: Session::Active(2),
+            ..waiting("https://192.0.2.24:62374")
+        });
+        let (texts, dots) = pass(&mut ui);
+        let status = texts
+            .iter()
+            .find(|(text, _)| text == "Session active")
+            .unwrap()
+            .1;
+        let [dot] = dots[..] else {
+            panic!("{dots:?}");
+        };
+        assert!(dot.x < status.left() && (dot.y - status.center().y).abs() < 2.0);
+
+        let error = "The sender disconnected.";
+        ui.set_status(Status {
+            error: Some(error.into()),
+            ..waiting("https://192.0.2.24:62374")
+        });
+        let (texts, dots) = pass(&mut ui);
+        assert!(dots.is_empty() && texts.iter().any(|(text, _)| text == error));
+        assert!(!texts.iter().any(|(text, _)| text == "Waiting for a sender"));
     }
 
     #[test]

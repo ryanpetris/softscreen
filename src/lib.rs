@@ -330,13 +330,13 @@ impl<T> ApplicationHandler<Event> for App<T> {
         let keyboard_input = matches!(event, WindowEvent::KeyboardInput { .. });
         let sender_input = keyboard_input && ui.role() == ui::Role::Cast;
         let text_edit = keyboard_input && renderer.egui_ctx().text_edit_focused();
-        let toolbar_key = matches!(
+        let navigation = matches!(
             &event,
             WindowEvent::KeyboardInput { event, .. }
-                if event.logical_key == Key::Named(NamedKey::Tab)
-                    || matches!(event.logical_key, Key::Named(NamedKey::Enter | NamedKey::Space))
+                if navigates(&event.logical_key)
+                    || activates_key(&event.logical_key)
                         && !(cfg!(target_os = "linux") && ui.frame_clipboard && event.repeat)
-        ) && ui.video_top(&window) == 0.0;
+        );
         #[cfg(target_os = "android")]
         match &event {
             WindowEvent::KeyboardInput { event, .. } => {
@@ -346,10 +346,8 @@ impl<T> ApplicationHandler<Event> for App<T> {
                     && event.physical_key == PhysicalKey::Code(KeyCode::KeyV)
                 {
                     if event.state.is_pressed() && !event.repeat {
-                        if let Err(error) = renderer.paste_into_text_edit()
-                            && sender_input
-                        {
-                            ui.send.pasted(Err(error));
+                        if let Err(error) = renderer.paste_into_text_edit() {
+                            ui.paste_failed(error);
                         }
                         window.request_redraw();
                     }
@@ -472,7 +470,7 @@ impl<T> ApplicationHandler<Event> for App<T> {
         if !keyboard_input
             || sender_input
             || text_edit
-            || toolbar_key
+            || navigation
             || unhandled_escape
             || renderer
                 .egui_ctx()
@@ -678,6 +676,34 @@ fn activates(event: &WindowEvent) -> bool {
     }
 }
 
+/// Whether `key` activates a focused control. Android hardware keyboards can
+/// report Space as a character key.
+fn activates_key(key: &Key) -> bool {
+    matches!(
+        key.as_ref(),
+        Key::Named(NamedKey::Enter | NamedKey::Space) | Key::Character(" ")
+    )
+}
+
+/// Whether `key` moves the keyboard focus or scrolls, which Receive passes to
+/// egui as Cast does.
+fn navigates(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Tab
+                | NamedKey::ArrowUp
+                | NamedKey::ArrowDown
+                | NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::Home
+                | NamedKey::End
+                | NamedKey::PageUp
+                | NamedKey::PageDown
+        )
+    )
+}
+
 /// Whether `modifiers` select the zoom shortcuts: the platform's `shortcut`
 /// modifier, optionally with Shift for keys such as `+`, and no other.
 fn zoom_modifiers(modifiers: ModifiersState, shortcut: ModifiersState) -> bool {
@@ -841,6 +867,39 @@ mod tests {
         );
         assert_eq!(key(KeyCode::ControlRight, Released), ModifiersState::SHIFT);
         assert_eq!(key(KeyCode::ShiftRight, Released), ModifiersState::empty());
+    }
+
+    #[test]
+    fn navigation_keys_reach_egui_and_other_keys_do_not() {
+        for key in [
+            NamedKey::Tab,
+            NamedKey::ArrowUp,
+            NamedKey::ArrowDown,
+            NamedKey::ArrowLeft,
+            NamedKey::ArrowRight,
+            NamedKey::Home,
+            NamedKey::End,
+            NamedKey::PageUp,
+            NamedKey::PageDown,
+        ] {
+            assert!(navigates(&Key::Named(key)), "{key:?}");
+        }
+        for key in [
+            Key::Named(NamedKey::Escape),
+            Key::Named(NamedKey::F11),
+            Key::Named(NamedKey::Enter),
+            Key::Character("c".into()),
+        ] {
+            assert!(!navigates(&key), "{key:?}");
+        }
+        for key in [
+            Key::Named(NamedKey::Enter),
+            Key::Named(NamedKey::Space),
+            Key::Character(" ".into()),
+        ] {
+            assert!(activates_key(&key), "{key:?}");
+        }
+        assert!(!activates_key(&Key::Character("a".into())));
     }
 
     #[test]

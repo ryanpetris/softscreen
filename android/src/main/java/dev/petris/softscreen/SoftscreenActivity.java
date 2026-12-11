@@ -38,8 +38,7 @@ public final class SoftscreenActivity extends NativeActivity {
     private static native void lifecycle(int state);
     private static final int SAVE_ISSUER = 1;
     private static final int KEYBOARD_HIDDEN = 0;
-    private static final int KEYBOARD_RECEIVE_PIN = 2;
-    private static final int KEYBOARD_CAST_PIN = 3;
+    private static final int KEYBOARD_PIN = 2;
     private View nativeContent;
     private PinKeyboard pinKeyboard;
     private int pendingKeyboard = KEYBOARD_HIDDEN;
@@ -97,8 +96,7 @@ public final class SoftscreenActivity extends NativeActivity {
         }
         pendingKeyboard = KEYBOARD_HIDDEN;
         InputMethodManager keyboard = getSystemService(InputMethodManager.class);
-        if (mode == KEYBOARD_RECEIVE_PIN || mode == KEYBOARD_CAST_PIN) {
-            pinKeyboard.acceptGroupedPin = mode == KEYBOARD_CAST_PIN;
+        if (mode == KEYBOARD_PIN) {
             pinKeyboard.setVisibility(View.VISIBLE);
             pinKeyboard.requestFocus();
             keyboard.showSoftInput(pinKeyboard, InputMethodManager.SHOW_IMPLICIT);
@@ -116,8 +114,6 @@ public final class SoftscreenActivity extends NativeActivity {
     // The Rust editor renders and edits the PIN. The Android view supplies
     // the keyboard type and forwards key events to the native input queue.
     private final class PinKeyboard extends View {
-        private boolean acceptGroupedPin;
-
         PinKeyboard() {
             super(SoftscreenActivity.this);
             setFocusableInTouchMode(true);
@@ -149,8 +145,8 @@ public final class SoftscreenActivity extends NativeActivity {
                     // The native input queue requires individual key events.
                     String text = event.getCharacters();
                     if (text != null) {
-                        // Cast accepts the spacing used by the receiver's displayed PIN.
-                        if (acceptGroupedPin) text = text.replace(" ", "");
+                        // Accept the spacing used by the receiver's displayed PIN.
+                        text = text.replace(" ", "");
                         if (!text.chars().allMatch(ch -> ch >= '0' && ch <= '9')) return false;
                         for (int i = 0; i < Math.min(text.length(), 6); i++) {
                             sendKey(KeyEvent.KEYCODE_0 + text.charAt(i) - '0');
