@@ -361,8 +361,6 @@ enum Action {
 #[derive(Default)]
 pub(crate) struct SendPanel {
     pub paste: bool,
-    /// Whether the card of a cast shows its statistics.
-    pub stats: bool,
     endpoint: String,
     /// The receivers discovery last found on the local network.
     nearby: Vec<NearbyReceiver>,
@@ -396,6 +394,13 @@ impl SendPanel {
                 .worker
                 .as_ref()
                 .is_some_and(|worker| worker.target.is_some())
+    }
+
+    /// The figures the cast under way last reported.
+    pub fn stats(&self) -> Option<&CastStats> {
+        let background = self.background.as_ref().map(|background| &background.live);
+        let live = background.or(self.worker.as_ref().map(|worker| &worker.live))?;
+        live.stats.as_deref()
     }
 
     /// The receiver of the cast under way, unless the platform service owns
@@ -673,8 +678,8 @@ impl SendPanel {
 
     /// Shows the status of the sender work under way and what a cast
     /// shares, with Stop below them while the work can still be stopped, or
-    /// Cancel before anything is shared. The statistics of a cast come last. A
-    /// cast that waits on the viewer shows its prompt instead.
+    /// Cancel before anything is shared. A cast that waits on the viewer shows
+    /// its prompt instead.
     fn progress_card(&mut self, ui: &mut egui::Ui, shell: Shell) -> Option<Action> {
         let stoppable = self.busy() && !self.stopping();
         let (live, target) = match (&self.background, &self.worker) {
@@ -698,9 +703,6 @@ impl SendPanel {
                 ),
             ]
         });
-        let stats = live
-            .and_then(|live| live.stats.as_ref())
-            .map(|stats| stats.rows("Media Sent"));
         match prompt {
             // A prompt's buttons must not inherit the keyboard focus of the
             // card it replaces, so each prompt has its own ids.
@@ -792,21 +794,7 @@ impl SendPanel {
                 } else {
                     ("Cancel", Emphasis::Secondary)
                 };
-                let pressed = super::actions(ui, [stop]).map(|_| Action::Stop);
-                if casting {
-                    // Below Stop, so a short window still shows Stop unscrolled.
-                    ui.add_space(8.0);
-                    super::list(ui, |ui| {
-                        self.stats ^= super::switch(ui, self.stats, "Show Stats");
-                    });
-                    if self.stats
-                        && let Some(rows) = stats
-                    {
-                        ui.add_space(4.0);
-                        details(ui, rows);
-                    }
-                }
-                pressed
+                super::actions(ui, [stop]).map(|_| Action::Stop)
             }
         }
     }
@@ -2383,8 +2371,7 @@ mod tests {
                 "Window",
                 "Playback Audio",
                 "Requested",
-                "Stop",
-                "Show Stats"
+                "Stop"
             ]
         );
         // The labels share one edge, and the values another.
@@ -2425,35 +2412,32 @@ mod tests {
     }
 
     #[test]
-    fn the_active_card_shows_stats_only_when_switched_on() {
+    fn a_cast_keeps_its_stats_until_it_pairs_again_or_ends() {
         let ctx = egui::Context::default();
         super::super::theme(&ctx);
         let mut panel = SendPanel::default();
         let _decisions = panel.share("https://192.0.2.7:8443");
+        assert!(panel.stats().is_none());
         panel.progress(Status::Stats(Box::new(CastStats {
             bytes: 1500,
             ..CastStats::default()
         })));
+        assert_eq!(panel.stats().map(|stats| stats.bytes), Some(1500));
+        // The card leaves the figures to the readout.
         assert!(!draw(&ctx, &mut panel, vec![]).has("Media Sent"));
-        press(&ctx, &mut panel, "Show Stats");
-        assert!(panel.stats);
-        assert!(draw(&ctx, &mut panel, vec![]).has("1.5 kB"));
         // Progress within the cast keeps its totals.
         panel.progress(Status::Message("Reconnecting to the receiver.".into()));
-        assert!(draw(&ctx, &mut panel, vec![]).has("1.5 kB"));
+        assert_eq!(panel.stats().map(|stats| stats.bytes), Some(1500));
         // Pairing again starts over, and the next cast has its own.
         panel.progress(Status::SessionLost);
-        assert!(draw(&ctx, &mut panel, vec![]).has("Pair Again"));
-        panel.progress(Status::Message("Contacting the receiver.".into()));
-        assert!(!draw(&ctx, &mut panel, vec![]).has("Media Sent"));
+        assert!(panel.stats().is_none());
         // Measurements do not answer a prompt.
-        panel.progress(Status::SessionLost);
         panel.progress(Status::Stats(Box::default()));
         assert!(draw(&ctx, &mut panel, vec![]).has("Pair Again"));
         panel.stop();
         panel.finish();
         let _decisions = panel.share("https://192.0.2.7:8443");
-        assert!(!draw(&ctx, &mut panel, vec![]).has("Media Sent"));
+        assert!(panel.stats().is_none());
     }
 
     #[test]
@@ -2851,7 +2835,7 @@ mod tests {
         };
         panel.set_background(super::super::tests::active(37, "Sharing", decide));
         let drawn = draw(&ctx, &mut panel, vec![]);
-        assert_eq!(drawn.names(), ["Sharing", "Stop", "Show Stats"]);
+        assert_eq!(drawn.names(), ["Sharing", "Stop"]);
         let (status, (fill, stop)) = (drawn.at("Sharing"), drawn.button("Stop"));
         assert_eq!(fill, super::super::DANGER);
         assert!(status.bottom() < stop.top() && stop.right() == NARROW);
@@ -2876,10 +2860,7 @@ mod tests {
         super::super::theme(&ctx);
         let mut panel = SendPanel::default();
         panel.set_background(report(Status::Message("Sharing".into())));
-        assert_eq!(
-            draw(&ctx, &mut panel, vec![]).names(),
-            ["Sharing", "Stop", "Show Stats"]
-        );
+        assert_eq!(draw(&ctx, &mut panel, vec![]).names(), ["Sharing", "Stop"]);
         panel.set_background(report(Status::IdentityChanged));
         let drawn = draw(&ctx, &mut panel, vec![]);
         assert!(drawn.has("Pair Again") && !drawn.has("Stop"));
@@ -2887,10 +2868,7 @@ mod tests {
         // The service's progress report replaces the answered prompt.
         panel.set_background(report(Status::Message("Contacting the receiver.".into())));
         let drawn = draw(&ctx, &mut panel, vec![]);
-        assert_eq!(
-            drawn.names(),
-            ["Contacting the receiver", "Stop", "Show Stats"]
-        );
+        assert_eq!(drawn.names(), ["Contacting the receiver", "Stop"]);
         panel.set_background(report(Status::PinRequired));
         let drawn = draw(&ctx, &mut panel, vec![]);
         click(&ctx, &mut panel, pin_field(&drawn));

@@ -425,8 +425,10 @@ impl<T> ApplicationHandler<Event> for App<T> {
             {
                 ui.activity();
                 match event.physical_key {
+                    // Cast on a desktop shows in a window.
                     PhysicalKey::Code(KeyCode::F11)
-                        if platform::SHELL != platform::Shell::Mobile =>
+                        if platform::SHELL != platform::Shell::Mobile
+                            && ui.role() == ui::Role::Receive =>
                     {
                         ui::toggle_fullscreen(&window);
                     }

@@ -20,6 +20,7 @@ use crate::capture::BackgroundCast;
 use crate::capture::{Command, Session, Status};
 use crate::decode::VideoFormat;
 use crate::icon;
+use crate::media::stats::CastStats;
 use crate::orientation::{Orientation, Rotation};
 use crate::platform::{self, Shell, monotonic_now};
 use crate::render::{STALE, Sample, Stats, WINDOW};
@@ -400,6 +401,12 @@ impl Ui {
             return;
         }
         if yields {
+            // Cast on a desktop has the header, so the window is framed again
+            // when it returns to Receive.
+            if self.shell == Shell::Custom && self.settings.layout == Layout::Immersive {
+                self.settings.layout = Layout::Framed;
+                self.save_settings();
+            }
             self.send.discover();
         } else {
             self.role = Role::Receive;
@@ -534,10 +541,11 @@ impl Ui {
     }
 
     /// Whether the controls float over the view instead of sitting in a
-    /// header above it.
+    /// header above it. Cast on a desktop always has the header.
     fn immersive(&self, fullscreen: bool) -> bool {
         match self.shell {
             Shell::Mobile => true,
+            _ if self.role == Role::Cast => false,
             Shell::Custom => self.settings.layout == Layout::Immersive || fullscreen,
             Shell::Native => fullscreen,
         }
@@ -554,9 +562,14 @@ impl Ui {
     }
 
     /// When the immersive controls hide. An open menu or panel keeps them
-    /// up until it closes, and closing it restarts the timeout.
+    /// up until it closes, and closing it restarts the timeout. Cast keeps
+    /// them up throughout.
     fn hide_at(&self) -> Option<Instant> {
-        let pinned = self.over_controls || self.menu_open || self.confirm.is_some() || self.panel;
+        let pinned = self.over_controls
+            || self.menu_open
+            || self.confirm.is_some()
+            || self.panel
+            || self.role == Role::Cast;
         (!pinned).then(|| self.last_activity + HIDE_AFTER)
     }
 
@@ -753,6 +766,14 @@ impl Ui {
         if window.fullscreen().is_some() || window.is_maximized() {
             self.edge = None;
         }
+        // Cast on a desktop shows in a window.
+        if self.role == Role::Cast
+            && self.yielding.is_none()
+            && self.shell != Shell::Mobile
+            && window.fullscreen().is_some()
+        {
+            platform::set_fullscreen(window, false);
+        }
         self.title_bar = None;
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
@@ -833,7 +854,9 @@ impl Ui {
             self.header(ui, window, audio, mode.is_some(), geometry);
         }
         if self.role == Role::Cast {
-            self.cast_card(ui, top == 0.0);
+            let readout = (self.settings.stats && self.send.casting() && !self.send.stopping())
+                .then(|| cast_readout(&ctx, top, self.send.stats()));
+            self.cast_card(ui, top == 0.0, readout);
         } else if mode.is_none() {
             // The text stays clear of the space the immersive bar takes.
             let bottom = if top == 0.0 {
@@ -920,17 +943,17 @@ impl Ui {
                     if self.confirm.is_some() {
                         hold(ui);
                     }
-                    let (glyph, label) = fullscreen_icon(window);
-                    if icon_button(ui, glyph, label).clicked() {
-                        toggle_fullscreen(window);
-                    }
-                    if self.shell == Shell::Custom
-                        && icon_button(ui, icon::MONITOR_PLAY, "Immersive Layout").clicked()
-                    {
-                        self.settings.layout = Layout::Immersive;
-                        self.save_settings();
-                    }
                     if self.role == Role::Receive {
+                        let (glyph, label) = fullscreen_icon(window);
+                        if icon_button(ui, glyph, label).clicked() {
+                            toggle_fullscreen(window);
+                        }
+                        if self.shell == Shell::Custom
+                            && icon_button(ui, icon::MONITOR_PLAY, "Immersive Layout").clicked()
+                        {
+                            self.settings.layout = Layout::Immersive;
+                            self.save_settings();
+                        }
                         ui.add_space(8.0);
                         self.copy_button(ui, video);
                     }
@@ -1020,9 +1043,14 @@ impl Ui {
             .config(config)
             .ui(ui, |ui| {
                 self.role_selector(ui);
+                ui.add_space(8.0);
                 if self.role == Role::Receive {
-                    ui.add_space(8.0);
                     self.receive_menus(ui, audio, geometry);
+                } else {
+                    icon_menu(ui, icon::GEAR_SIX, "Options", |ui| {
+                        ui.set_width(OPTIONS_WIDTH);
+                        rows(ui, |ui| self.options(ui));
+                    });
                 }
                 // The cursor marks the end of the controls within the full-width menu bar.
                 ui.min_rect()
@@ -1079,17 +1107,16 @@ impl Ui {
                 raised_frame().inner_margin(6).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if self.shell == Shell::Mobile {
-                            // Settings and copy flank the tabs at the same
-                            // width, so the tabs keep their place in Cast,
-                            // which shows neither.
+                            // The panel and copy buttons flank the tabs. Cast
+                            // keeps the copy button's space empty, so the tabs
+                            // keep their place.
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            let receive = self.role == Role::Receive;
-                            if receive {
-                                self.panel_button(ui);
-                            }
+                            self.panel_button(ui);
                             self.role_selector(ui);
-                            if receive {
+                            if self.role == Role::Receive {
                                 self.copy_button(ui, video);
+                            } else {
+                                ui.add_visible(false, glyph_button(icon::IMAGES, false));
                             }
                         } else {
                             self.role_selector(ui);
@@ -1111,7 +1138,9 @@ impl Ui {
     }
 
     fn panel_button(&mut self, ui: &mut egui::Ui) {
-        let button = ui.add(glyph_button(icon::SLIDERS_HORIZONTAL, self.panel));
+        let button = ui
+            .add(glyph_button(icon::SLIDERS_HORIZONTAL, self.panel))
+            .on_hover_text("Panel");
         button.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), self.panel, "Panel")
         });
@@ -1173,27 +1202,29 @@ impl Ui {
                     egui::ScrollArea::vertical()
                         .min_scrolled_height(0.0)
                         .show(ui, |ui| {
-                            heading(ui, "Receiver");
-                            self.receiver(ui);
-                            heading(ui, "Scale");
-                            let width = ui.available_width();
-                            self.scales(ui, geometry, Some(width));
-                            self.reset_zoom(ui, geometry);
-                            heading(ui, "Orientation");
-                            self.orientations(ui, Some(width));
-                            let readings = audio.readings();
-                            if readings.available || readings.unavailable {
-                                heading(ui, "Audio");
-                                ui.horizontal(|ui| {
-                                    self.audio_controls(
-                                        ui,
-                                        audio,
-                                        f32::INFINITY,
-                                        readings.unavailable,
-                                    );
-                                });
+                            if self.role == Role::Receive {
+                                heading(ui, "Receiver");
+                                self.receiver(ui);
+                                heading(ui, "Scale");
+                                let width = ui.available_width();
+                                self.scales(ui, geometry, Some(width));
+                                self.reset_zoom(ui, geometry);
+                                heading(ui, "Orientation");
+                                self.orientations(ui, Some(width));
+                                let readings = audio.readings();
+                                if readings.available || readings.unavailable {
+                                    heading(ui, "Audio");
+                                    ui.horizontal(|ui| {
+                                        self.audio_controls(
+                                            ui,
+                                            audio,
+                                            f32::INFINITY,
+                                            readings.unavailable,
+                                        );
+                                    });
+                                }
+                                self.playback(ui, audio, width);
                             }
-                            self.playback(ui, audio, width);
                             heading(ui, "Options");
                             list(ui, |ui| self.options(ui));
                         });
@@ -1229,20 +1260,25 @@ impl Ui {
     }
 
     /// Shows the cast setup, or the cast in progress, in a card centered
-    /// below the header or above the space reserved for the immersive bar.
-    /// The card scrolls when the window is short.
-    fn cast_card(&mut self, ui: &mut egui::Ui, immersive: bool) {
+    /// below the header and clear of `readout` or the space reserved for the
+    /// immersive bar. The card scrolls when the window is short.
+    fn cast_card(&mut self, ui: &mut egui::Ui, immersive: bool, readout: Option<Rect>) {
         let mut area = ui.available_rect_before_wrap();
         if immersive {
             area.max.y = (area.max.y - BAR_MARGIN - BAR_HEIGHT).max(area.min.y);
         }
+        let card_width = DIALOG_WIDTH.min(area.width() - 2.0 * PANEL_MARGIN);
+        if let Some(readout) = readout
+            && area.center().x - card_width / 2.0 < readout.right() + PANEL_MARGIN
+        {
+            area.min.y = area.min.y.max(readout.bottom()).min(area.max.y);
+        }
         let offset = area.center() - ui.ctx().content_rect().center();
         // The card's border lies outside its padding.
         let inset = 2.0 * (DIALOG_PADDING + HAIRLINE.width);
-        let width = DIALOG_WIDTH.min(area.width() - 2.0 * PANEL_MARGIN) - inset;
+        let width = card_width - inset;
         let height = area.height() - 2.0 * PANEL_MARGIN - inset;
         let (send, shell) = (&mut self.send, self.shell);
-        send.stats = self.settings.stats;
         let yielding = self.yielding.is_some();
         let confirming = self.confirm.is_some();
         egui::Area::new(Id::unique("cast"))
@@ -1266,10 +1302,6 @@ impl Ui {
                     });
                 });
             });
-        if self.send.stats != self.settings.stats {
-            self.settings.stats = self.send.stats;
-            self.save_settings();
-        }
     }
 
     /// Asks before a role switch ends a share, with the way back first and
@@ -2088,17 +2120,18 @@ fn hold(ui: &mut egui::Ui) {
     ui.visuals_mut().disabled_alpha = 1.0;
 }
 
-/// Shows an icon button that assistive technology calls `label`.
+/// Shows an icon button named `label` in its tooltip and to assistive
+/// technology.
 fn icon_button(ui: &mut egui::Ui, glyph: &str, label: &str) -> egui::Response {
-    let response = ui.add(glyph_button(glyph, false));
+    let response = ui.add(glyph_button(glyph, false)).on_hover_text(label);
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     response
 }
 
-/// Shows an icon button, which assistive technology calls `label`, that opens
-/// a menu of `contents`. The menu scrolls where it would pass the bottom of
-/// the window.
+/// Shows an icon button, named `label` in its tooltip and to assistive
+/// technology, that opens a menu of `contents`. The menu scrolls where it
+/// would pass the bottom of the window.
 fn icon_menu(ui: &mut egui::Ui, glyph: &str, label: &str, contents: impl FnOnce(&mut egui::Ui)) {
     let id = ui.next_auto_id();
     let config = MenuConfig::find(ui)
@@ -2123,6 +2156,7 @@ fn icon_menu(ui: &mut egui::Ui, glyph: &str, label: &str, contents: impl FnOnce(
                 .show(ui, contents);
         });
     let enabled = ui.is_enabled();
+    let button = button.on_hover_text(label);
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
 }
 
@@ -2683,177 +2717,160 @@ fn readout(
     });
     let mut toggle = Rect::NOTHING;
     let mut audio_toggle = None;
-    let readout = egui::Area::new(Id::unique("readout"))
-        .order(Order::Foreground)
-        .fixed_pos(pos2(READOUT_LEFT, top + 12.0))
-        .interactable(false)
-        .show(ctx, |ui| {
-            overlay_frame().inner_margin(READOUT_MARGIN).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 2.0);
-                // A phone held upright can be too narrow for some rows, which
-                // wrap there.
-                let edges = 2.0 * (READOUT_LEFT + READOUT_MARGIN);
-                ui.set_max_width(ctx.content_rect().width() - edges);
-                // Rows take the height of their text rather than of a button,
-                // which keeps the readout inside the smallest window.
-                ui.spacing_mut().interact_size.y = 0.0;
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                ui.style_mut().override_font_id = Some(FontId::proportional(READOUT_SIZE));
-                let number = text_width(ui, "999.9");
-                ui.horizontal(|ui| {
-                    ui.label(format!(
-                        "{} {}x{}",
-                        mode.pixel.name(),
-                        mode.width,
-                        mode.height
-                    ));
-                    ui.add_space(16.0);
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let fps = figure(fps.map(|fps| fps as f32));
-                    cell(ui, &fps, number, Align2::RIGHT_TOP, TEXT);
-                    ui.label("fps presented");
-                });
-                ui.add_space(4.0);
-                let rows = [
-                    (
-                        "Local Playback",
-                        0.0,
-                        summary.map(|summary| &summary.latency),
-                    ),
-                    ("Prepare", INDENT, summary.map(|summary| &summary.prepare)),
-                    ("Render", INDENT, summary.map(|summary| &summary.render)),
-                    (
-                        "Frame Time",
-                        0.0,
-                        summary.map(|summary| &summary.frame_time),
-                    ),
-                ];
-                // The label column fits every row, shown or not, and the
-                // arrows after "Local Playback" and "Audio", so toggling the parts
-                // changes only the height.
-                let gap = 4.0;
-                let arrow = gap + READOUT_SIZE;
-                let label = rows
-                    .iter()
-                    .map(|&(name, indent, _)| indent + text_width(ui, name))
-                    .chain(["Volume", "Mute"].map(|name| INDENT + text_width(ui, name)))
-                    .chain(["Local Playback", "Audio"].map(|name| text_width(ui, name) + arrow))
-                    .chain([text_width(ui, "Media Received")])
-                    .fold(0.0, f32::max);
-                let spacing = ui.spacing().item_spacing.x;
-                // Reserve room for audio figures when the readout opens without audio.
-                let audio_figures_width = 2.0 * number
-                    + text_width(ui, "ms buffer")
-                    + text_width(ui, "underruns")
-                    + 3.0 * spacing;
-                let width = label + spacing + audio_figures_width;
-                ui.set_min_width(width.min(ui.available_width()));
-                ui.horizontal(|ui| {
-                    // Room for the label cell of the rows below and the item
-                    // spacing after it.
-                    ui.add_space(label + ui.spacing().item_spacing.x);
-                    for name in ["avg", "99%", "max"] {
-                        cell(ui, name, number, Align2::RIGHT_TOP, WEAK);
-                    }
-                });
-                for (name, indent, spread) in rows {
-                    if indent > 0.0 && !settings.breakdown {
-                        continue;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add_space(indent);
-                        let rect = cell(ui, name, label - indent, Align2::LEFT_TOP, WEAK);
-                        if name == "Local Playback" {
-                            let right = rect.left() + text_width(ui, name) + arrow;
-                            toggle = Rect::from_min_max(rect.min, pos2(right, rect.bottom()));
-                        }
-                        for value in [
-                            spread.map(|spread| spread.avg),
-                            spread.map(|spread| spread.p99),
-                            spread.map(|spread| spread.max),
-                        ] {
-                            cell(ui, &figure(value), number, Align2::RIGHT_TOP, TEXT);
-                        }
-                        if indent == 0.0 {
-                            ui.label(RichText::new("ms").color(WEAK));
-                        }
-                    });
+    let readout = readout_area(ctx, "readout", top, |ui| {
+        let number = text_width(ui, "999.9");
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "{} {}x{}",
+                mode.pixel.name(),
+                mode.width,
+                mode.height
+            ));
+            ui.add_space(16.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let fps = figure(fps.map(|fps| fps as f32));
+            cell(ui, &fps, number, Align2::RIGHT_TOP, TEXT);
+            ui.label("fps presented");
+        });
+        ui.add_space(4.0);
+        let rows = [
+            (
+                "Local Playback",
+                0.0,
+                summary.map(|summary| &summary.latency),
+            ),
+            ("Prepare", INDENT, summary.map(|summary| &summary.prepare)),
+            ("Render", INDENT, summary.map(|summary| &summary.render)),
+            (
+                "Frame Time",
+                0.0,
+                summary.map(|summary| &summary.frame_time),
+            ),
+        ];
+        // The label column fits every row, shown or not, and the
+        // arrows after "Local Playback" and "Audio", so toggling the parts
+        // changes only the height.
+        let gap = 4.0;
+        let arrow = gap + READOUT_SIZE;
+        let label = rows
+            .iter()
+            .map(|&(name, indent, _)| indent + text_width(ui, name))
+            .chain(["Volume", "Mute"].map(|name| INDENT + text_width(ui, name)))
+            .chain(["Local Playback", "Audio"].map(|name| text_width(ui, name) + arrow))
+            .chain([text_width(ui, "Media Received")])
+            .fold(0.0, f32::max);
+        let spacing = ui.spacing().item_spacing.x;
+        // Reserve room for audio figures when the readout opens without audio.
+        let audio_figures_width = 2.0 * number
+            + text_width(ui, "ms buffer")
+            + text_width(ui, "underruns")
+            + 3.0 * spacing;
+        let width = label + spacing + audio_figures_width;
+        ui.set_min_width(width.min(ui.available_width()));
+        ui.horizontal(|ui| {
+            // Room for the label cell of the rows below and the item
+            // spacing after it.
+            ui.add_space(label + ui.spacing().item_spacing.x);
+            for name in ["avg", "99%", "max"] {
+                cell(ui, name, number, Align2::RIGHT_TOP, WEAK);
+            }
+        });
+        for (name, indent, spread) in rows {
+            if indent > 0.0 && !settings.breakdown {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(indent);
+                let rect = cell(ui, name, label - indent, Align2::LEFT_TOP, WEAK);
+                if name == "Local Playback" {
+                    let right = rect.left() + text_width(ui, name) + arrow;
+                    toggle = Rect::from_min_max(rect.min, pos2(right, rect.bottom()));
                 }
-                if audio.available || audio.unavailable {
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let rect = cell(ui, "Audio", label, Align2::LEFT_TOP, WEAK);
-                        let right = rect.left() + text_width(ui, "Audio") + arrow;
-                        audio_toggle =
-                            Some(Rect::from_min_max(rect.min, pos2(right, rect.bottom())));
-                        if audio.unavailable {
-                            cell(
-                                ui,
-                                "unavailable",
-                                audio_figures_width,
-                                Align2::LEFT_TOP,
-                                WEAK,
-                            );
-                            return;
-                        }
-                        let depth = figure(audio_figures.map(|sample| sample.depth_ms));
-                        cell(ui, &depth, number, Align2::RIGHT_TOP, TEXT);
-                        ui.label(RichText::new("ms buffer").color(WEAK));
-                        let underruns = audio_figures
-                            .map_or_else(|| "-".into(), |sample| sample.underruns.to_string());
-                        cell(ui, &underruns, number, Align2::RIGHT_TOP, TEXT);
-                        ui.label(RichText::new("underruns").color(WEAK));
-                    });
-                    if settings.audio_breakdown {
-                        for (label_text, value) in [
-                            ("Volume", format!("{:.0}%", settings.volume * 100.0)),
-                            ("Mute", if settings.muted { "on" } else { "off" }.to_owned()),
-                        ] {
-                            ui.horizontal(|ui| {
-                                ui.add_space(INDENT);
-                                cell(ui, label_text, label - INDENT, Align2::LEFT_TOP, WEAK);
-                                if audio.unavailable {
-                                    ui.label(RichText::new("unavailable").color(WEAK));
-                                } else {
-                                    ui.label(value);
-                                }
-                            });
-                        }
-                    }
+                for value in [
+                    spread.map(|spread| spread.avg),
+                    spread.map(|spread| spread.p99),
+                    spread.map(|spread| spread.max),
+                ] {
+                    cell(ui, &figure(value), number, Align2::RIGHT_TOP, TEXT);
                 }
-                if let Some(cast) = &stats.cast {
-                    ui.add_space(4.0);
-                    for (name, value) in cast.rows("Media Received") {
-                        ui.horizontal_top(|ui| {
-                            cell(ui, name, label, Align2::LEFT_TOP, WEAK);
-                            ui.add(egui::Label::new(value).wrap());
-                        });
-                    }
-                }
-                // The graphs span the width of the text above them.
-                let width = ui.min_rect().width();
-                let samples = summary.map(|_| &stats.samples);
-                let latency_top = summary.map(|summary| summary.latency_top);
-                let graph_top = ui.cursor().top();
-                graph(
-                    ui,
-                    "Local Playback",
-                    width,
-                    latency_top,
-                    samples,
-                    |sample| sample.latency,
-                );
-                // The smallest window has room for one graph while every row is
-                // shown.
-                let bottom = 2.0 * ui.cursor().top() - graph_top;
-                if bottom + READOUT_MARGIN <= ctx.content_rect().bottom() {
-                    let frame_top = summary.map(|summary| (2.0 * summary.frame_time.avg).max(1.0));
-                    graph(ui, "Frame Time", width, frame_top, samples, |sample| {
-                        sample.frame_time
-                    });
+                if indent == 0.0 {
+                    ui.label(RichText::new("ms").color(WEAK));
                 }
             });
-        });
+        }
+        if audio.available || audio.unavailable {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let rect = cell(ui, "Audio", label, Align2::LEFT_TOP, WEAK);
+                let right = rect.left() + text_width(ui, "Audio") + arrow;
+                audio_toggle = Some(Rect::from_min_max(rect.min, pos2(right, rect.bottom())));
+                if audio.unavailable {
+                    cell(
+                        ui,
+                        "unavailable",
+                        audio_figures_width,
+                        Align2::LEFT_TOP,
+                        WEAK,
+                    );
+                    return;
+                }
+                let depth = figure(audio_figures.map(|sample| sample.depth_ms));
+                cell(ui, &depth, number, Align2::RIGHT_TOP, TEXT);
+                ui.label(RichText::new("ms buffer").color(WEAK));
+                let underruns =
+                    audio_figures.map_or_else(|| "-".into(), |sample| sample.underruns.to_string());
+                cell(ui, &underruns, number, Align2::RIGHT_TOP, TEXT);
+                ui.label(RichText::new("underruns").color(WEAK));
+            });
+            if settings.audio_breakdown {
+                for (label_text, value) in [
+                    ("Volume", format!("{:.0}%", settings.volume * 100.0)),
+                    ("Mute", if settings.muted { "on" } else { "off" }.to_owned()),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add_space(INDENT);
+                        cell(ui, label_text, label - INDENT, Align2::LEFT_TOP, WEAK);
+                        if audio.unavailable {
+                            ui.label(RichText::new("unavailable").color(WEAK));
+                        } else {
+                            ui.label(value);
+                        }
+                    });
+                }
+            }
+        }
+        if let Some(cast) = &stats.cast {
+            ui.add_space(4.0);
+            for (name, value) in cast.rows("Media Received") {
+                ui.horizontal_top(|ui| {
+                    cell(ui, name, label, Align2::LEFT_TOP, WEAK);
+                    ui.add(egui::Label::new(value).wrap());
+                });
+            }
+        }
+        // The graphs span the width of the text above them.
+        let width = ui.min_rect().width();
+        let samples = summary.map(|_| &stats.samples);
+        let latency_top = summary.map(|summary| summary.latency_top);
+        let graph_top = ui.cursor().top();
+        graph(
+            ui,
+            "Local Playback",
+            width,
+            latency_top,
+            samples,
+            |sample| sample.latency,
+        );
+        // The smallest window has room for one graph while every row is
+        // shown.
+        let bottom = 2.0 * ui.cursor().top() - graph_top;
+        if bottom + READOUT_MARGIN <= ctx.content_rect().bottom() {
+            let frame_top = summary.map(|summary| (2.0 * summary.frame_time.avg).max(1.0));
+            graph(ui, "Frame Time", width, frame_top, samples, |sample| {
+                sample.frame_time
+            });
+        }
+    });
     // The readout takes no input, so it never covers the controls and menus
     // around it. Only the "Local Playback" and "Audio" labels and the arrows after
     // them, in areas of their own drawn just above the readout, take clicks.
@@ -2877,12 +2894,64 @@ fn readout(
     }
 }
 
+/// Shows the figures of the cast under way in the readout's place, with a
+/// placeholder until the first arrive, and returns its rect.
+fn cast_readout(ctx: &egui::Context, top: f32, stats: Option<&CastStats>) -> Rect {
+    let rows = stats.map_or_else(
+        || vec![("Media Sent", "-".to_owned())],
+        |stats| stats.rows("Media Sent"),
+    );
+    readout_area(ctx, "cast_readout", top, |ui| {
+        let label = rows
+            .iter()
+            .map(|(name, _)| text_width(ui, name))
+            .fold(0.0, f32::max);
+        for (name, value) in rows {
+            ui.horizontal_top(|ui| {
+                cell(ui, name, label, Align2::LEFT_TOP, WEAK);
+                ui.add(egui::Label::new(value).wrap());
+            });
+        }
+    })
+    .response
+    .rect
+}
+
+/// Shows a readout in the window's top left corner below `top`. The readout
+/// stays below foreground menus and panels and takes no input.
+fn readout_area(
+    ctx: &egui::Context,
+    id: &str,
+    top: f32,
+    contents: impl FnOnce(&mut egui::Ui),
+) -> egui::InnerResponse<()> {
+    egui::Area::new(Id::unique(id))
+        .order(Order::Middle)
+        .fixed_pos(pos2(READOUT_LEFT, top + 12.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            overlay_frame().inner_margin(READOUT_MARGIN).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 2.0);
+                // A phone held upright can be too narrow for some rows, which
+                // wrap there.
+                let edges = 2.0 * (READOUT_LEFT + READOUT_MARGIN);
+                ui.set_max_width(ctx.content_rect().width() - edges);
+                // Rows take the height of their text rather than of a button,
+                // which keeps the readout inside the smallest window.
+                ui.spacing_mut().interact_size.y = 0.0;
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.style_mut().override_font_id = Some(FontId::proportional(READOUT_SIZE));
+                contents(ui);
+            });
+        })
+}
+
 /// Covers a readout label in `rect` with a clickable area above the
 /// readout's `layer`, draws the arrow at its right, pointing down while
 /// `open`, and returns whether it was clicked.
 fn arrow_toggle(ctx: &egui::Context, id: &str, rect: Rect, open: bool, layer: LayerId) -> bool {
     let toggle = egui::Area::new(Id::unique(id))
-        .order(Order::Foreground)
+        .order(Order::Middle)
         .fixed_pos(rect.min)
         .movable(false)
         .show(ctx, |ui| {
@@ -3487,10 +3556,12 @@ mod tests {
             ui.settings.layout = layout;
             for role in [Role::Receive, Role::Cast] {
                 ui.role = role;
+                // Cast on a desktop always has the header.
+                let immersive = immersive && (role == Role::Receive || shell == Shell::Mobile);
                 assert_eq!(
                     ui.immersive(fullscreen),
                     immersive,
-                    "{shell:?} {layout:?} fullscreen {fullscreen}"
+                    "{shell:?} {layout:?} fullscreen {fullscreen} {role:?}"
                 );
             }
         }
@@ -3549,20 +3620,14 @@ mod tests {
         assert_eq!(ui.role, Role::Cast);
         assert_eq!(sent.try_recv(), Ok(Command::Cast(Session::Waiting)));
         ui.yielded(true);
+        // Cast keeps the bar shown when idle.
         ui.last_activity = Instant::now().checked_sub(10 * HIDE_AFTER).unwrap();
-        assert!(!ui.awake());
-        ui.activity();
         assert!(ui.awake());
         let (in_cast, _, cast_bar) = tabs(&mut ui);
         assert_eq!(in_cast, receive);
         assert_eq!(tabs(&mut ui).1, cast);
-        // Cast drops the settings and copy buttons on either side.
-        assert!(cast_bar.width() < bar.width());
-        assert!((cast_bar.center().x - bar.center().x).abs() <= 0.5);
-        assert_eq!(
-            (cast_bar.top(), cast_bar.bottom()),
-            (bar.top(), bar.bottom())
-        );
+        // Cast keeps the panel button and the copy button's space.
+        assert_eq!(cast_bar, bar);
     }
 
     #[test]
@@ -3699,40 +3764,193 @@ mod tests {
     }
 
     #[test]
-    fn the_cast_card_keeps_the_show_stats_preference() {
-        let (save, saved) = std::sync::mpsc::channel();
-        let mut ui = test_ui();
-        ui.save = save;
-        ui.role = Role::Cast;
-        drop(ui.send.share("https://192.0.2.7:8443"));
-        for immersive in [false, true] {
-            let ctx = egui::Context::default();
-            theme(&ctx);
-            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 480.0));
-            let pass = |ui: &mut Ui, events| {
+    fn the_cast_readout_shows_a_placeholder_until_the_first_figures() {
+        use crate::media::stats::CastStats;
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 568.0));
+        let texts = |stats: Option<&CastStats>| {
+            let pass = || {
                 let input = egui::RawInput {
                     screen_rect: Some(screen),
-                    events,
                     ..Default::default()
                 };
-                visible_texts(ctx.run_ui(input, |root| ui.cast_card(root, immersive)))
+                ctx.run_ui(input, |_| {
+                    cast_readout(&ctx, HEADER_HEIGHT, stats);
+                })
             };
-            pass(&mut ui, vec![]);
-            let texts = pass(&mut ui, vec![]);
-            let (_, rect) = texts.iter().find(|(text, _)| text == "Show Stats").unwrap();
-            let pos = rect.center();
-            let button = |pressed| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
+            pass().drop_without_applying_deltas();
+            let texts = visible_texts(pass());
+            let rect = ctx.memory(|memory| memory.area_rect(Id::unique("cast_readout")));
+            (texts, rect.unwrap())
+        };
+        let (shown, rect) = texts(None);
+        let names: Vec<_> = shown.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(names, ["Media Sent", "-"]);
+        assert_eq!(rect.min, pos2(READOUT_LEFT, HEADER_HEIGHT + 12.0));
+        let stats = CastStats {
+            bytes: 1500,
+            ..CastStats::default()
+        };
+        let (shown, rect) = texts(Some(&stats));
+        let at = |name| shown.iter().find(|(text, _)| text == name).unwrap().1;
+        let (label, value) = (at("Media Sent"), at("1.5 kB"));
+        assert!(value.left() > label.right() && rect.contains_rect(value));
+    }
+
+    #[test]
+    fn cast_options_show_in_the_desktop_header_and_the_mobile_panel() {
+        let mut ui = test_ui();
+        ui.role = Role::Cast;
+        let audio = Audio::new(0.0, true).unwrap();
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 640.0));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
             };
-            pass(&mut ui, vec![Event::PointerMoved(pos), button(true)]);
-            pass(&mut ui, vec![button(false)]);
-            assert_eq!(ui.settings.stats, !immersive);
-            assert_eq!(saved.try_recv().unwrap().stats, !immersive);
-            assert!(saved.try_recv().is_err());
+            let output = ctx.run_ui(input, |root| {
+                ui.panel(root.ctx(), 1.0, &audio, None, None);
+            });
+            texts = visible_texts(output);
         }
+        let names: Vec<_> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(names, ["Options", "Show Stats", "Keep Screen Awake"]);
+
+        // The header's Options menu ends the row after the tabs.
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 400.0));
+        let mut pass = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut menus = Rect::NOTHING;
+            let output = ctx.run_ui(input, |root| menus = ui.header_menus(root, &audio, None));
+            (visible_texts(output), menus)
+        };
+        let (texts, menus) = pass(vec![]);
+        assert!(!texts.iter().any(|(text, _)| text == "Show Stats"));
+        let options = pos2(menus.right() - 10.0, menus.center().y);
+        pass(vec![Event::PointerMoved(options), press(options, true)]);
+        pass(vec![press(options, false)]);
+        let (texts, _) = pass(vec![]);
+        let names: Vec<_> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        for name in ["Show Stats", "Keep Screen Awake"] {
+            assert!(names.contains(&name), "{names:?}");
+        }
+        assert!(!names.contains(&"Playback"), "{names:?}");
+    }
+
+    #[test]
+    fn cast_readout_stays_below_the_panel_and_clear_of_the_cast_card() {
+        use crate::media::stats::{CastStats, Encoded, Track};
+        let stats = CastStats {
+            bytes: 1_234_000,
+            bitrate: Some(4_500_000),
+            encoded: Some(Encoded {
+                width: 1920,
+                height: 1080,
+                frames_per_second: Some(60),
+            }),
+            video: Some(Track {
+                codec: "VP8".into(),
+                lost: Some(0),
+                jitter: Some(Duration::from_millis(1)),
+            }),
+            audio: Some(Track {
+                codec: "Opus".into(),
+                lost: Some(0),
+                jitter: Some(Duration::from_millis(1)),
+            }),
+            round_trip: Some(Duration::from_millis(3)),
+        };
+        let audio = Audio::new(0.0, true).unwrap();
+        for (shell, size, top, clear_vertically) in [
+            (Shell::Custom, vec2(640.0, 360.0), HEADER_HEIGHT, true),
+            (Shell::Custom, vec2(1280.0, 720.0), HEADER_HEIGHT, false),
+            (Shell::Mobile, vec2(320.0, 640.0), 0.0, true),
+        ] {
+            let mut ui = test_ui();
+            ui.shell = shell;
+            ui.role = Role::Cast;
+            ui.panel = top == 0.0;
+            drop(ui.send.share("https://192.0.2.7:8443"));
+            let ctx = egui::Context::default();
+            theme(&ctx);
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut readout = Rect::NOTHING;
+            let mut panel = Rect::NOTHING;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |root| {
+                    if top > 0.0 {
+                        root.allocate_space(vec2(size.x, top));
+                    } else {
+                        panel = ui.panel(root.ctx(), 1.0, &audio, None, None);
+                    }
+                    readout = cast_readout(root.ctx(), top, Some(&stats));
+                    ui.cast_card(root, top == 0.0, Some(readout));
+                })
+                .drop_without_applying_deltas();
+            }
+            let card = card_rect(&ctx);
+            assert!(!card.intersects(readout), "{size:?}: {card:?} {readout:?}");
+            if clear_vertically {
+                assert!(
+                    card.top() >= readout.bottom(),
+                    "{size:?}: {card:?} {readout:?}"
+                );
+            } else {
+                assert!(
+                    card.left() >= readout.right(),
+                    "{size:?}: {card:?} {readout:?}"
+                );
+            }
+            if top == 0.0 {
+                let overlap = panel.intersect(readout);
+                assert!(overlap.is_positive(), "{panel:?} {readout:?}");
+                assert_eq!(
+                    ctx.layer_id_at(overlap.center()).map(|layer| layer.id),
+                    Some(Id::unique("panel"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn casting_from_the_immersive_layout_frames_the_window() {
+        let (mut ui, _sent) = role_ui();
+        let (save, saved) = mpsc::channel();
+        ui.save = save;
+        ui.shell = Shell::Custom;
+        ui.settings.layout = Layout::Immersive;
+        // A rejected switch returns to Receive without overwriting the saved layout.
+        ui.select_role(Role::Cast);
+        assert_eq!(ui.role, Role::Cast);
+        assert!(!ui.immersive(false));
+        assert!(saved.try_recv().is_err());
+        ui.yielded(false);
+        assert_eq!(ui.role, Role::Receive);
+        assert_eq!(ui.settings.layout, Layout::Immersive);
+        assert!(saved.try_recv().is_err());
+        // An accepted switch saves Framed as the layout.
+        ui.select_role(Role::Cast);
+        ui.yielded(true);
+        assert_eq!(ui.role, Role::Cast);
+        assert_eq!(ui.settings.layout, Layout::Framed);
+        assert_eq!(saved.try_recv().unwrap().layout, Layout::Framed);
+        // A framed window stays as it is.
+        ui.select_role(Role::Receive);
+        ui.select_role(Role::Cast);
+        ui.yielded(true);
+        assert!(saved.try_recv().is_err());
     }
 
     #[test]
@@ -4449,7 +4667,7 @@ mod tests {
             };
             let output = ctx.run_ui(input, |root| {
                 root.allocate_space(vec2(width, HEADER_HEIGHT));
-                ui.cast_card(root, false);
+                ui.cast_card(root, false, None);
             });
             result = (visible_texts(output), card_rect(ctx));
         }
@@ -4475,7 +4693,7 @@ mod tests {
                 bar = ui.bar(root.ctx(), false, |_, _| unreachable!("no window controls"));
             }
             if ui.role == Role::Cast {
-                ui.cast_card(root, true);
+                ui.cast_card(root, true, None);
             }
         });
         (visible_texts(output), bar, card_rect(ctx))
