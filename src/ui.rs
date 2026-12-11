@@ -1655,10 +1655,8 @@ impl Ui {
                     row_action(ui, "Export Issuer", Emphasis::Secondary)
                 });
                 if export.inner.clicked() {
-                    self.issuer_export = match crate::identity::export_issuer(
-                        &endpoint.issuer_cert,
-                        &endpoint.issuer_fingerprint,
-                    ) {
+                    self.issuer_export = match crate::identity::export_issuer(&endpoint.issuer_cert)
+                    {
                         Ok(Some(path)) => Some(format!("Saved to\n{}", path.display())),
                         Ok(None) => None,
                         Err(error) => Some(format!("Cannot export issuer: {error}")),

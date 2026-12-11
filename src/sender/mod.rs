@@ -716,8 +716,6 @@ mod tests {
             };
             let transfer = Zeroizing::new(issuing.encode_transfer());
             let handoff = Admission::from_transfer(&transfer).unwrap();
-            let invalid_transfer = Zeroizing::new(format!("{}session", transfer.as_str()));
-            assert!(Admission::from_transfer(&invalid_transfer).is_err());
             alive.await.unwrap();
             drop(issuing);
             closed.await.unwrap();

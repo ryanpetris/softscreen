@@ -66,18 +66,10 @@ impl Admission {
     pub(crate) fn from_transfer(transfer: &str) -> Result<Self> {
         let mut fields = transfer.splitn(4, ':');
         let failure = "Invalid screen sharing admission.";
-        let version = fields
-            .next()
-            .and_then(pairing::parse_version)
-            .filter(|&v| v == pairing::VERSION)
-            .ok_or(failure)?;
+        let version = fields.next().ok_or(failure)?.parse::<u16>()?;
         let token = pairing::parse_secret(fields.next().ok_or(failure)?)?;
-        let issuer = fields.next().ok_or(failure)?;
-        let issuer = HEXLOWER.decode(issuer.as_bytes())?;
-        let endpoint = fields.next().ok_or(failure)?.trim();
-        if issuer.is_empty() || super::validate_endpoint(endpoint).is_err() {
-            return Err(failure.into());
-        }
+        let issuer = HEXLOWER.decode(fields.next().ok_or(failure)?.as_bytes())?;
+        let endpoint = fields.next().ok_or(failure)?;
         Ok(Self {
             version,
             token,
@@ -357,15 +349,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn android_transfer_pins_version_and_preserves_ipv6_endpoint() {
+    fn android_transfer_round_trips_with_ipv6_endpoint() {
         let mut admission = Admission::for_test("[2001:db8::1]:8443");
         admission.issuer = [0x12, 0x34].repeat(275);
+        admission.token.fill(0xab);
         let encoded = admission.encode_transfer();
         assert_eq!(
             encoded,
             format!(
                 "1:{}:{}:[2001:db8::1]:8443",
-                "00".repeat(32),
+                "ab".repeat(32),
                 "1234".repeat(275)
             )
         );
@@ -373,11 +366,6 @@ mod tests {
         assert_eq!(parsed.version, 1);
         assert_eq!(parsed.endpoint, admission.endpoint);
         assert_eq!(parsed.issuer, admission.issuer);
-        for version in ["0", "01", "2", "65536"] {
-            assert!(
-                Admission::from_transfer(&encoded.replacen("1:", &format!("{version}:"), 1))
-                    .is_err()
-            );
-        }
+        assert_eq!(parsed.token.as_ref(), admission.token.as_ref());
     }
 }

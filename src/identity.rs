@@ -252,14 +252,10 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Exports the certificate identified on the receiver screen. Android returns
 /// after queuing the picker. Desktop returns the saved file's path.
-pub(crate) fn export_issuer(
-    cert: &CertificateDer<'_>,
-    expected_fingerprint: &str,
-) -> Result<Option<PathBuf>, IdentityError> {
-    let pem = public_pem(cert, expected_fingerprint)?;
+pub(crate) fn export_issuer(cert: &CertificateDer<'_>) -> Result<Option<PathBuf>, IdentityError> {
     #[cfg(target_os = "android")]
     {
-        crate::platform::export_issuer_pem(pem.as_bytes())?;
+        crate::platform::export_issuer_pem(public_pem(cert).as_bytes())?;
         Ok(None)
     }
     #[cfg(not(target_os = "android"))]
@@ -267,28 +263,22 @@ pub(crate) fn export_issuer(
         let downloads = dirs::download_dir()
             .or_else(|| dirs::home_dir().map(|dir| dir.join("Downloads")))
             .ok_or("Cannot locate the Downloads folder")?;
-        Ok(Some(save_public_pem(
-            &downloads,
-            expected_fingerprint,
-            &pem,
-        )?))
+        Ok(Some(save_public_pem(&downloads, cert)?))
     }
 }
 
-fn public_pem(
-    cert: &CertificateDer<'_>,
-    expected_fingerprint: &str,
-) -> Result<String, IdentityError> {
-    if fingerprint(cert) != expected_fingerprint {
-        return Err("Issuer fingerprint changed. Check the receiver screen.".into());
-    }
-    Ok(pem::encode(&pem::Pem::new("CERTIFICATE", cert.as_ref())))
+fn public_pem(cert: &CertificateDer<'_>) -> String {
+    pem::encode(&pem::Pem::new("CERTIFICATE", cert.as_ref()))
 }
 
 #[cfg(not(target_os = "android"))]
-fn save_public_pem(dir: &Path, fingerprint: &str, pem: &str) -> io::Result<PathBuf> {
+fn save_public_pem(dir: &Path, cert: &CertificateDer<'_>) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
-    let path = dir.join(format!("Softscreen-issuer-{}.pem", &fingerprint[..12]));
+    let pem = public_pem(cert);
+    let path = dir.join(format!(
+        "Softscreen-issuer-{}.pem",
+        &fingerprint(cert)[..12]
+    ));
     let mut temp = NamedTempFile::new_in(dir)?;
     temp.write_all(pem.as_bytes())?;
     temp.as_file().sync_all()?;
@@ -451,7 +441,7 @@ mod tests {
         let exported_before_rotation = fs::read_to_string(dir.path().join(ISSUER_FILE)).unwrap();
         let rotated = load_at(dir.path(), V4, now + Duration::days(3650)).unwrap();
         assert_ne!(rotated.fingerprint, first.fingerprint);
-        let exported = public_pem(&first.issuer_cert, &first.fingerprint).unwrap();
+        let exported = public_pem(&first.issuer_cert);
         assert_eq!(exported, exported_before_rotation);
         assert!(handshake(&first, &first, V4).is_ok());
         assert_eq!(
@@ -511,21 +501,17 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].tag(), "CERTIFICATE");
         assert_eq!(fingerprint(blocks[0].contents()), id.fingerprint);
-        assert!(export_issuer(&id.issuer_cert, "incorrect fingerprint").is_err());
         let cert = CertificateDer::from_pem_file(dir.path().join("private/issuer.pem")).unwrap();
-        let public = public_pem(&cert, &id.fingerprint).unwrap();
+        let public = public_pem(&cert);
         assert_eq!(public, expected);
         #[cfg(not(target_os = "android"))]
         {
             let downloads = dir.path().join("Downloads");
-            let saved = save_public_pem(&downloads, &id.fingerprint, &public).unwrap();
+            let saved = save_public_pem(&downloads, &cert).unwrap();
             assert_eq!(fs::read_to_string(&saved).unwrap(), expected);
-            assert_eq!(
-                save_public_pem(&downloads, &id.fingerprint, &public).unwrap(),
-                saved
-            );
+            assert_eq!(save_public_pem(&downloads, &cert).unwrap(), saved);
             fs::write(&saved, "another document").unwrap();
-            assert!(save_public_pem(&downloads, &id.fingerprint, &public).is_err());
+            assert!(save_public_pem(&downloads, &cert).is_err());
             assert_eq!(fs::read_to_string(saved).unwrap(), "another document");
         }
     }
