@@ -11,12 +11,9 @@ use jni::{
     objects::{JClass, JString},
 };
 use ring::rand::{SecureRandom, SystemRandom};
-use std::future::Future;
 use std::os::fd::IntoRawFd;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
 use tokio::sync::{mpsc, oneshot};
 use winit::window::Window;
 
@@ -60,11 +57,6 @@ struct Request {
     id: i64,
     reply: mpsc::UnboundedSender<Reply>,
     admission: Admission,
-    /// A cast's Stop signal. It stays here, so closing the request at
-    /// Activity destruction finds a Stop the cast has not acted on yet.
-    stopped: oneshot::Receiver<()>,
-    /// Whether the cast took its Stop signal.
-    stopping: bool,
 }
 
 static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
@@ -73,10 +65,7 @@ static CLOSED: AtomicBool = AtomicBool::new(false);
 struct Guard(i64);
 
 impl Guard {
-    fn start(
-        stopped: oneshot::Receiver<()>,
-        admission: Admission,
-    ) -> Result<(Self, mpsc::UnboundedReceiver<Reply>), Error> {
+    fn start(admission: Admission) -> Result<(Self, mpsc::UnboundedReceiver<Reply>), Error> {
         let mut active = REQUEST.lock().unwrap();
         if CLOSED.load(Ordering::Relaxed) {
             return Err("Activity closed".into());
@@ -95,8 +84,6 @@ impl Guard {
             id,
             reply,
             admission,
-            stopped,
-            stopping: false,
         });
         Ok((Self(id), results))
     }
@@ -117,6 +104,12 @@ fn close_request(id: i64, stop: bool) {
 /// Stops a cast at the user's request.
 fn stop_cast(id: i64) {
     close_request(id, true);
+}
+
+fn close_lease(id: i64) {
+    if let Some(request) = REQUEST.lock().unwrap().as_mut().filter(|r| r.id == id) {
+        request.admission.close_lease();
+    }
 }
 
 fn decide_cast(id: i64, decision: Decision) {
@@ -147,25 +140,6 @@ impl Drop for Guard {
     }
 }
 
-/// Resolves once the user presses Stop for the open request `id`, and marks
-/// the request as stopping under the same lock that `closeRequest` takes.
-fn stop_pressed(id: i64) -> impl Future<Output = ()> {
-    std::future::poll_fn(move |cx| {
-        let mut active = REQUEST.lock().unwrap();
-        let Some(request) = active.as_mut().filter(|r| r.id == id && !r.stopping) else {
-            return Poll::Pending;
-        };
-        match Pin::new(&mut request.stopped).poll(cx) {
-            Poll::Ready(_) => {
-                request.stopping = true;
-                request.admission.close_lease();
-                Poll::Ready(())
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    })
-}
-
 pub(crate) fn observe_cast() {
     let _ = with_activity(|env, activity| {
         env.call_method(
@@ -190,7 +164,7 @@ pub(crate) async fn cast_to(
     admission: Admission,
     kind: SourceKind,
     audio: bool,
-    stopped: oneshot::Receiver<()>,
+    mut stopped: oneshot::Receiver<()>,
     mut decisions: mpsc::UnboundedReceiver<Decision>,
     status: impl Fn(Status),
 ) -> Result<(), Error> {
@@ -199,7 +173,7 @@ pub(crate) async fn cast_to(
     }
     let (guard, mut results) = {
         let encoded = zeroize::Zeroizing::new(admission.encode_transfer());
-        let (guard, results) = Guard::start(stopped, admission)?;
+        let (guard, results) = Guard::start(admission)?;
         with_activity(|env, activity| {
             let admission = env.new_string(encoded.as_str())?;
             env.call_method(
@@ -214,22 +188,19 @@ pub(crate) async fn cast_to(
     };
     // A stop resolves only when the Activity confirms nothing runs under this
     // ID, so the viewer cannot receive while the service still casts.
-    let mut stopped = std::pin::pin!(stop_pressed(guard.0));
     let mut stopping = false;
     loop {
         tokio::select! {
             biased;
             _ = &mut stopped, if !stopping => {
                 stopping = true;
+                close_lease(guard.0);
                 stop_cast(guard.0);
             }
             Some(decision) = decisions.recv(), if !stopping => {
                 if matches!(decision, Decision::EndCast) {
                     stopping = true;
-                    if let Some(request) = &mut *REQUEST.lock().unwrap() {
-                        request.stopping = true;
-                        request.admission.close_lease();
-                    }
+                    close_lease(guard.0);
                 }
                 decide_cast(guard.0, decision);
             }
@@ -277,7 +248,7 @@ extern "system" fn Java_dev_petris_softscreen_SoftscreenActivity_duplicateAdmiss
         .lock()
         .unwrap()
         .as_ref()
-        .filter(|request| request.id == id && !request.stopping)
+        .filter(|request| request.id == id)
         .and_then(|request| request.admission.duplicate_socket())
         .map_or(-1, IntoRawFd::into_raw_fd)
 }
@@ -293,25 +264,15 @@ extern "system" fn Java_dev_petris_softscreen_SoftscreenActivity_admissionSubmit
     }
 }
 
-/// Ends the open request and refuses new ones when the Activity is destroyed.
-/// Their results can no longer arrive, and the native thread joins the waiting
-/// sender work. Returns the request's ID if the user pressed Stop for its
-/// cast, which the cast may not have passed on to the Activity yet, or 0.
+/// Closes the reply channel so sender work can exit during Activity teardown.
 #[unsafe(no_mangle)]
 extern "system" fn Java_dev_petris_softscreen_SoftscreenActivity_closeRequest(
     _: EnvUnowned<'_>,
     _: JClass<'_>,
-) -> i64 {
+) {
     let mut active = REQUEST.lock().unwrap();
     CLOSED.store(true, Ordering::Relaxed);
-    let Some(mut request) = active.take() else {
-        return 0;
-    };
-    let pressed = request.stopping || request.stopped.try_recv().is_ok();
-    if pressed {
-        request.admission.close_lease();
-    }
-    if pressed { request.id } else { 0 }
+    active.take();
 }
 
 #[unsafe(no_mangle)]

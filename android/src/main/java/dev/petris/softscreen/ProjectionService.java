@@ -23,7 +23,6 @@ import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.Binder;
 import android.os.Build;
-import android.os.FileObserver;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -59,7 +58,6 @@ public final class ProjectionService extends Service {
     private long queuedId;
     private ParcelFileDescriptor queuedSocket;
     private Messenger observer;
-    private FileObserver stopObserver;
     private String status;
     private int statusKind;
     // The latest measurements of this cast. The viewer asks for them, because
@@ -76,7 +74,7 @@ public final class ProjectionService extends Service {
             else if (message.what == ProjectionClient.DECISION)
                 senderDecision(id, data.getInt("kind"), data.getString("text", ""));
             else if (message.what == ProjectionClient.MEASURE && stats != null)
-                publish(message.replyTo, id, stats, false, false, 0, STATS);
+                publish(message.replyTo, id, stats, false, false, STATS);
         }
         return true;
     }));
@@ -182,13 +180,12 @@ public final class ProjectionService extends Service {
         media = true;
     }
 
-    // Every report carries this instance's controls, whose death tells the
-    // viewer to query the service again.
     private void publish(Messenger target, long id, String text, boolean finished, boolean failed) {
-        publish(target, id, text, finished, failed, 0, statusKind);
+        publish(target, id, text, finished, failed, statusKind);
     }
 
-    private void publish(Messenger target, long id, String text, boolean finished, boolean failed, long query, int kind) {
+    // Reports carry this instance's controls so the viewer can watch for Binder death.
+    private void publish(Messenger target, long id, String text, boolean finished, boolean failed, int kind) {
         if (target == null) return;
         Bundle data = new Bundle();
         data.putLong("id", id);
@@ -196,14 +193,13 @@ public final class ProjectionService extends Service {
         if (!finished && id != 0 && id == this.id) data.putInt("statusKind", kind);
         data.putBoolean("finished", finished);
         data.putBoolean("failed", failed);
-        data.putLong("query", query);
         Message message = Message.obtain();
         message.setData(data);
         message.replyTo = controls;
         try {
             target.send(message);
         } catch (RemoteException ignored) {
-            // A recreated viewer subscribes with its own Messenger.
+            // A new viewer subscribes with its own Messenger.
         }
     }
 
@@ -240,25 +236,6 @@ public final class ProjectionService extends Service {
             .build();
     }
 
-    private void watchStop(long request) {
-        String name = ProjectionClient.castReservation(this, request).getName();
-        stopObserver = new FileObserver(getNoBackupFilesDir(), FileObserver.DELETE) {
-            @Override public void onEvent(int event, String path) {
-                if (name.equals(path)) {
-                    main.post(() -> stopIfRecorded(request));
-                }
-            }
-        };
-        stopObserver.startWatching();
-    }
-
-    private boolean stopIfRecorded(long request) {
-        if (request == 0 || id != request) return false;
-        if (ProjectionClient.castReservation(this, request).exists()) return false;
-        stopCast();
-        return true;
-    }
-
     @Override @SuppressWarnings("deprecation")
     public int onStartCommand(Intent intent, int flags, int startId) {
         lastStart = startId;
@@ -276,10 +253,8 @@ public final class ProjectionService extends Service {
 
         if (OBSERVE.equals(intent.getAction())) {
             observer = caller;
-            stopIfRecorded(id);
-            // Any cast start sent before this query has already set the ID.
             // ID 0 tells the viewer that no cast is running.
-            publish(caller, id, id == 0 ? "" : status, false, false, request, statusKind);
+            publish(caller, id, id == 0 ? "" : status, false, false);
             if (id == 0) stopSelfResult(startId);
             return START_NOT_STICKY;
         }
@@ -287,7 +262,6 @@ public final class ProjectionService extends Service {
         ParcelFileDescriptor socket = takeSocket(request);
         if (id != 0) {
             closeSocket(socket);
-            if (id != request) ProjectionClient.castReservation(this, request).delete();
             publish(caller, request, "Another cast is already running", true, true);
             return START_NOT_STICKY;
         }
@@ -300,10 +274,6 @@ public final class ProjectionService extends Service {
             // Android requires the foreground state even for a start the
             // service refuses.
             startForeground(1, notification(id), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-            // The viewer reserves the file before submitting the start. Watch
-            // before checking so a deletion on either side is seen.
-            watchStop(request);
-            if (stopIfRecorded(request)) return START_NOT_STICKY;
             if ((flags & START_FLAG_RETRY) != 0) {
                 // A process that died while taking this cast spent its
                 // consent, and the viewer may have settled the cast since.
@@ -331,7 +301,6 @@ public final class ProjectionService extends Service {
             String admission = intent.getStringExtra("admission");
             intent.removeExtra("admission");
             if (admission == null) throw new IllegalStateException("Missing cast admission");
-            if (stopIfRecorded(request)) return START_NOT_STICKY;
             String error = startSender(id, admission, held.detachFd(), playback != null);
             if (error != null) throw new IllegalStateException(error);
             DisplayMetrics metrics = displayMetrics();
@@ -414,11 +383,6 @@ public final class ProjectionService extends Service {
     private void releaseCapture(String message, boolean failed) {
         long request = id;
         id = 0;
-        if (stopObserver != null) {
-            stopObserver.stopWatching();
-            stopObserver = null;
-        }
-        if (request != 0) ProjectionClient.castReservation(this, request).delete();
         releaseMedia();
         if (request != 0) {
             if (media) stopSender(request);

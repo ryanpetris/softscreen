@@ -58,7 +58,7 @@ public final class SoftscreenActivity extends NativeActivity {
     static native void admissionSubmitted(long id);
     static native void projectionCancelled(long id);
     static native void castUpdate(long id, String message, boolean finished, boolean failed, int kind);
-    static native long closeRequest();
+    static native void closeRequest();
 
     static void castStatus(long id, String message, boolean finished, boolean failed) {
         castUpdate(id, message, finished, failed, 0);
@@ -252,13 +252,8 @@ public final class SoftscreenActivity extends NativeActivity {
         castStatus(id, message, true, true);
     }
 
-    // Ends a request, stopping its cast if the user asked to. A cast the
-    // service took reports its end once the service releases the projection.
-    // Anything before submission ends in this activity.
+    // Cancels a pending picker or asks the service to stop its cast.
     public void closeSender(long id, boolean stop) {
-        // The service can take an explicit stop even if teardown prevents
-        // this activity from running the posted work.
-        if (stop && id != 0) projection.recordStop(id);
         runOnUiThread(() -> {
             if (senderRequest == id) {
                 dismissProjection(id);
@@ -286,12 +281,10 @@ public final class SoftscreenActivity extends NativeActivity {
     @Override public void onDestroy() {
         destroyed = true;
         nearby.close();
-        // The native thread joins sender work before super.onDestroy returns,
-        // and this thread can no longer deliver its results. Closing the
-        // request also returns a cast whose Stop the user pressed before the
-        // sender work passed it on.
-        long pressed = closeRequest();
-        projection.close(isFinishing(), pressed);
+        // Closing the request lets sender work exit without waiting for a
+        // result from this activity during teardown.
+        closeRequest();
+        projection.close(isFinishing());
         lifecycle(-1);
         super.onDestroy();
         // Winit allows one event loop per process. The provider lives in the main process.
