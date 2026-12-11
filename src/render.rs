@@ -80,9 +80,10 @@ fn dispatch_paste<T>(
 }
 
 pub struct Renderer {
-    pub window: Arc<Window>,
-    instance: Instance,
-    surface: Surface<'static>,
+    // Drop `egui` (whose Wayland clipboard borrows the raw `wl_display`) and
+    // the wgpu `surface` before `window` releases the display connection.
+    egui: egui_winit::State,
+    overlay: egui_wgpu::Renderer,
     config: SurfaceConfiguration,
     drawable: bool,
     copy_frame_if_empty: bool,
@@ -93,16 +94,16 @@ pub struct Renderer {
     pointer_touch: Option<u64>,
     #[cfg(target_os = "android")]
     keyboard: Option<platform::Keyboard>,
-    device: Device,
-    queue: Queue,
+    video: Option<Video>,
     pipeline: RenderPipeline,
     corners: Option<RenderPipeline>,
     sampler: Sampler,
     uniform: Buffer,
     orientation: Option<Orientation>,
-    video: Option<Video>,
-    egui: egui_winit::State,
-    overlay: egui_wgpu::Renderer,
+    queue: Queue,
+    device: Device,
+    surface: Surface<'static>,
+    instance: Instance,
     stats: Stats,
     last_frame: Option<Instant>,
     surface_retry: SurfaceRetry,
@@ -110,6 +111,7 @@ pub struct Renderer {
     rounded: bool,
     /// Whether a frame has reached the surface.
     pub presented: bool,
+    pub window: Arc<Window>,
 }
 
 fn window_side_limit(limit: u32, scale: f64) -> f64 {

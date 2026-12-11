@@ -107,10 +107,12 @@ struct App<T> {
     audio: Arc<audio::Audio>,
     inbox: Arc<Mutex<Inbox>>,
     ui: Ui,
+    /// The window and what draws to it, from `resumed` until `suspended`.
+    /// Dropped before `clipboard` so `clipboard`'s display handle stays alive
+    /// until `egui` tears down its Wayland clipboard worker.
+    renderer: Option<Renderer>,
     clipboard: Option<clipboard::Clipboard>,
     modifiers: ModifiersState,
-    /// The window and what draws to it, from `resumed` until `suspended`.
-    renderer: Option<Renderer>,
     occluded: bool,
     discovery: Option<Discovery>,
     /// The receiver's latest address, kept while casting stops the listener
@@ -603,6 +605,8 @@ impl<T> ApplicationHandler<Event> for App<T> {
         self.ui.send.shutdown();
         self.stop_receiver();
         self.save_settings();
+        self.renderer = None;
+        self.clipboard = None;
     }
 }
 
