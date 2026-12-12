@@ -21,7 +21,6 @@ use crate::capture::BackgroundCast;
 use crate::capture::{Command, Session, Status};
 use crate::decode::VideoFormat;
 use crate::icon;
-use crate::media::stats::CastStats;
 use crate::orientation::{Orientation, Rotation};
 use crate::platform::{self, Shell, monotonic_now};
 use crate::render::{STALE, Sample, Stats, WINDOW};
@@ -865,9 +864,7 @@ impl Ui {
             self.header(ui, window, audio, mode.is_some(), geometry);
         }
         if self.role == Role::Cast {
-            let readout = (self.settings.stats && self.send.casting() && !self.send.stopping())
-                .then(|| cast_readout(&ctx, top, self.send.stats()));
-            self.cast_card(ui, top == 0.0, readout);
+            self.cast_card(ui, top == 0.0);
         } else if mode.is_none() {
             self.idle_card(ui, top == 0.0);
         } else if self.settings.stats
@@ -1265,7 +1262,14 @@ impl Ui {
     }
 
     /// Shows the cast setup, or the cast in progress, in a `card`.
-    fn cast_card(&mut self, ui: &mut egui::Ui, immersive: bool, readout: Option<Rect>) {
+    fn cast_card(&mut self, ui: &mut egui::Ui, immersive: bool) {
+        let readout =
+            (self.settings.stats && self.send.casting() && !self.send.stopping()).then(|| {
+                self.send.stats().map_or_else(
+                    || vec![("Media Sent", "-".to_owned())],
+                    |stats| stats.rows("Media Sent"),
+                )
+            });
         let (send, shell) = (&mut self.send, self.shell);
         let yielding = self.yielding.is_some();
         let held = self.confirm.is_some();
@@ -2555,14 +2559,13 @@ fn muted(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Label::new(RichText::new(text).color(MUTED)).wrap())
 }
 
-/// Shows `contents` in a card centered below the header and clear of
-/// `readout` or the space reserved for the immersive bar, disabled while
-/// `held` by a confirmation. The card scrolls when the window is short.
+/// Centers the card and any cast statistics between the header and the
+/// immersive bar. A confirmation disables the whole group.
 fn card(
     ui: &mut egui::Ui,
     id: Id,
     immersive: bool,
-    readout: Option<Rect>,
+    readout: Option<Vec<(&str, String)>>,
     held: bool,
     contents: impl FnOnce(&mut egui::Ui),
 ) {
@@ -2571,16 +2574,7 @@ fn card(
         area.max.y = (area.max.y - BAR_MARGIN - BAR_HEIGHT).max(area.min.y);
     }
     let card_width = DIALOG_WIDTH.min(area.width() - 2.0 * PANEL_MARGIN);
-    if let Some(readout) = readout
-        && area.center().x - card_width / 2.0 < readout.right() + PANEL_MARGIN
-    {
-        area.min.y = area.min.y.max(readout.bottom()).min(area.max.y);
-    }
     let offset = area.center() - ui.ctx().content_rect().center();
-    // The card's border lies outside its padding.
-    let inset = 2.0 * (DIALOG_PADDING + HAIRLINE.width);
-    let width = card_width - inset;
-    let height = area.height() - 2.0 * PANEL_MARGIN - inset;
     egui::Area::new(id)
         .order(Order::Middle)
         .anchor(Align2::CENTER_CENTER, offset)
@@ -2588,12 +2582,45 @@ fn card(
             if held {
                 hold(ui);
             }
-            dialog_frame().shadow(SHADOW).show(ui, |ui| {
-                ui.set_width(width.max(0.0));
-                // An area's content starts each pass at the area's last
-                // size, so the card's height is set rather than inherited.
-                ui.set_max_height(height.max(0.0));
-                egui::ScrollArea::vertical().show(ui, contents);
+            let frame = dialog_frame().shadow(SHADOW);
+            let inset = frame.total_margin().sum();
+            let width = (card_width - inset.x).max(0.0);
+            // The area starts each pass at its last size.
+            let Some(rows) = readout else {
+                frame.show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.set_max_height((area.height() - 2.0 * PANEL_MARGIN - inset.y).max(0.0));
+                    egui::ScrollArea::vertical().show(ui, contents);
+                });
+                return;
+            };
+
+            // Keep the layout stable as readings arrive and values change width.
+            let wide = card_width + PANEL_MARGIN + PANEL_WIDTH;
+            let beside = wide + 2.0 * PANEL_MARGIN <= area.width();
+            let group_width = if beside { wide } else { card_width };
+            ui.set_width(group_width + 2.0 * PANEL_MARGIN);
+            ui.set_max_height(area.height());
+            let controls = |ui: &mut egui::Ui| {
+                frame.show(ui, |ui| {
+                    ui.set_width(width);
+                    contents(ui);
+                });
+            };
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                Frame::new().inner_margin(PANEL_MARGIN).show(ui, |ui| {
+                    if beside {
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(controls);
+                            ui.add_space(PANEL_MARGIN - ui.spacing().item_spacing.x);
+                            ui.vertical(|ui| cast_readout(ui, rows));
+                        });
+                    } else {
+                        controls(ui);
+                        ui.add_space(PANEL_MARGIN - ui.spacing().item_spacing.y);
+                        cast_readout(ui, rows);
+                    }
+                });
             });
         });
 }
@@ -2880,14 +2907,12 @@ fn readout(
     }
 }
 
-/// Shows the figures of the cast under way in the readout's place, with a
-/// placeholder until the first arrive, and returns its rect.
-fn cast_readout(ctx: &egui::Context, top: f32, stats: Option<&CastStats>) -> Rect {
-    let rows = stats.map_or_else(
-        || vec![("Media Sent", "-".to_owned())],
-        |stats| stats.rows("Media Sent"),
-    );
-    readout_area(ctx, "cast_readout", top, |ui| {
+fn cast_readout(ui: &mut egui::Ui, rows: Vec<(&str, String)>) {
+    overlay_frame().inner_margin(READOUT_MARGIN).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing = vec2(10.0, 2.0);
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.style_mut().override_font_id = Some(FontId::proportional(READOUT_SIZE));
         let label = rows
             .iter()
             .map(|(name, _)| text_width(ui, name))
@@ -2898,9 +2923,7 @@ fn cast_readout(ctx: &egui::Context, top: f32, stats: Option<&CastStats>) -> Rec
                 ui.add(egui::Label::new(value).wrap());
             });
         }
-    })
-    .response
-    .rect
+    });
 }
 
 /// Shows a readout in the window's top left corner below `top`. The readout
@@ -3753,32 +3776,18 @@ mod tests {
     fn the_cast_readout_shows_a_placeholder_until_the_first_figures() {
         use crate::media::stats::CastStats;
         let ctx = egui::Context::default();
-        theme(&ctx);
-        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 568.0));
-        let texts = |stats: Option<&CastStats>| {
-            let pass = || {
-                let input = egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                };
-                ctx.run_ui(input, |_| {
-                    cast_readout(&ctx, HEADER_HEIGHT, stats);
-                })
-            };
-            pass().drop_without_applying_deltas();
-            let texts = visible_texts(pass());
-            let rect = ctx.memory(|memory| memory.area_rect(Id::unique("cast_readout")));
-            (texts, rect.unwrap())
-        };
-        let (shown, rect) = texts(None);
+        let mut ui = test_ui();
+        ui.settings.stats = true;
+        drop(ui.send.share("https://192.0.2.7:8443"));
+        let (shown, _) = card_pass(&ctx, &mut ui, 320.0, 568.0);
         let names: Vec<_> = shown.iter().map(|(text, _)| text.as_str()).collect();
-        assert_eq!(names, ["Media Sent", "-"]);
-        assert_eq!(rect.min, pos2(READOUT_LEFT, HEADER_HEIGHT + 12.0));
-        let stats = CastStats {
-            bytes: 1500,
-            ..CastStats::default()
-        };
-        let (shown, rect) = texts(Some(&stats));
+        assert!(names.ends_with(&["Media Sent", "-"]), "{names:?}");
+        ui.send
+            .progress(crate::sender::Status::Stats(Box::new(CastStats {
+                bytes: 1500,
+                ..CastStats::default()
+            })));
+        let (shown, rect) = card_pass(&ctx, &mut ui, 320.0, 568.0);
         let at = |name| shown.iter().find(|(text, _)| text == name).unwrap().1;
         let (label, value) = (at("Media Sent"), at("1.5 kB"));
         assert!(value.left() > label.right() && rect.contains_rect(value));
@@ -3832,7 +3841,7 @@ mod tests {
     }
 
     #[test]
-    fn cast_readout_stays_below_the_panel_and_clear_of_the_cast_card() {
+    fn cast_stats_fit_beside_or_below_the_card_and_scroll_with_it() {
         use crate::media::stats::{CastStats, Encoded, Track};
         let stats = CastStats {
             bytes: 1_234_000,
@@ -3855,57 +3864,90 @@ mod tests {
             round_trip: Some(Duration::from_millis(3)),
         };
         let audio = Audio::new(0.0, true).unwrap();
-        for (shell, size, top, clear_vertically) in [
-            (Shell::Custom, vec2(640.0, 360.0), HEADER_HEIGHT, true),
-            (Shell::Custom, vec2(1280.0, 720.0), HEADER_HEIGHT, false),
-            (Shell::Mobile, vec2(320.0, 640.0), 0.0, true),
+        for (shell, size, top, beside) in [
+            (Shell::Custom, vec2(640.0, 360.0), HEADER_HEIGHT, false),
+            (Shell::Custom, vec2(1280.0, 720.0), HEADER_HEIGHT, true),
+            (Shell::Mobile, vec2(320.0, 640.0), 0.0, false),
+            (Shell::Mobile, vec2(800.0, 360.0), 0.0, true),
         ] {
             let mut ui = test_ui();
             ui.shell = shell;
             ui.role = Role::Cast;
+            ui.settings.stats = true;
             ui.panel = top == 0.0;
             drop(ui.send.share("https://192.0.2.7:8443"));
+            ui.send
+                .progress(crate::sender::Status::Stats(Box::new(stats.clone())));
             let ctx = egui::Context::default();
             theme(&ctx);
             let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
-            let mut readout = Rect::NOTHING;
-            let mut panel = Rect::NOTHING;
-            for _ in 0..3 {
+            let mut pass = |events| {
                 let input = egui::RawInput {
                     screen_rect: Some(screen),
+                    events,
                     ..Default::default()
                 };
-                ctx.run_ui(input, |root| {
+                let mut panel = Rect::NOTHING;
+                let output = ctx.run_ui(input, |root| {
                     if top > 0.0 {
-                        root.allocate_space(vec2(size.x, top));
+                        root.add_space(top);
                     } else {
                         panel = ui.panel(root.ctx(), 1.0, &audio, None, None);
                     }
-                    readout = cast_readout(root.ctx(), top, Some(&stats));
-                    ui.cast_card(root, top == 0.0, Some(readout));
-                })
-                .drop_without_applying_deltas();
-            }
-            let card = card_rect(&ctx);
-            assert!(!card.intersects(readout), "{size:?}: {card:?} {readout:?}");
-            if clear_vertically {
-                assert!(
-                    card.top() >= readout.bottom(),
-                    "{size:?}: {card:?} {readout:?}"
-                );
+                    ui.cast_card(root, top == 0.0);
+                });
+                (visible_texts(output), panel)
+            };
+            pass(vec![]);
+            pass(vec![]);
+            let (texts, panel) = pass(vec![]);
+            let group = card_rect(&ctx);
+            let at = |name| texts.iter().find(|(text, _)| text == name).unwrap().1;
+            let stop = at("Stop");
+            let media = at("Media Sent");
+            let bottom = if top == 0.0 {
+                size.y - BAR_MARGIN - BAR_HEIGHT
             } else {
-                assert!(
-                    card.left() >= readout.right(),
-                    "{size:?}: {card:?} {readout:?}"
-                );
+                size.y
+            };
+            assert!((group.center().x - screen.center().x).abs() <= 1.0);
+            assert!((group.center().y - (top + bottom) / 2.0).abs() <= 1.0);
+            assert!(group.contains_rect(stop), "{size:?}: {texts:?}");
+            if beside {
+                assert!(media.left() > stop.right());
+                assert!(media.top() < stop.top());
+            } else {
+                assert!(media.top() > stop.bottom());
             }
-            if top == 0.0 {
-                let overlap = panel.intersect(readout);
-                assert!(overlap.is_positive(), "{panel:?} {readout:?}");
+            assert!(group.bottom() <= bottom);
+            if top == 0.0 && beside {
+                assert!(panel.intersects(media));
                 assert_eq!(
-                    ctx.layer_id_at(overlap.center()).map(|layer| layer.id),
+                    ctx.layer_id_at(media.center()).map(|layer| layer.id),
                     Some(Id::unique("panel"))
                 );
+            }
+            if !beside && top > 0.0 {
+                assert!(
+                    !texts.iter().any(|(text, _)| text == "Network RTT"),
+                    "{texts:?}"
+                );
+                pass(vec![
+                    Event::PointerMoved(group.center()),
+                    Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: vec2(0.0, -200.0),
+                        phase: TouchPhase::Move,
+                        source: MouseWheelSource::Unknown,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+                let (after, _) = pass(vec![]);
+                let at = |name| after.iter().find(|(text, _)| text == name).unwrap().1;
+                assert!(at("Stop").top() < stop.top());
+                assert!(group.contains_rect(at("Network RTT")), "{after:?}");
+            } else {
+                assert!(group.contains_rect(at("Network RTT")));
             }
         }
     }
@@ -4653,7 +4695,7 @@ mod tests {
             };
             let output = ctx.run_ui(input, |root| {
                 root.allocate_space(vec2(width, HEADER_HEIGHT));
-                ui.cast_card(root, false, None);
+                ui.cast_card(root, false);
             });
             result = (visible_texts(output), card_rect(ctx));
         }
@@ -4679,7 +4721,7 @@ mod tests {
                 bar = ui.bar(root.ctx(), false, |_, _| unreachable!("no window controls"));
             }
             if ui.role == Role::Cast {
-                ui.cast_card(root, true, None);
+                ui.cast_card(root, true);
             }
         });
         (visible_texts(output), bar, card_rect(ctx))

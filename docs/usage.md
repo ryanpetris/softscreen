@@ -57,7 +57,7 @@ Changing **Require PIN** or the PIN digits requires any sender that has not yet 
 3. **Choose what to share**: Under **Choose What to Share**, pick a source. If no source choices appear after a canceled or failed check, select **Check Capture Sources** to retry.
    - Leave **Include Playback Audio** off for video alone, or turn it on to send playback audio where available (Softscreen has no microphone input option). Depending on the platform, playback audio can include other apps even when you share a single window or app.
 4. **Start sharing**: Select **Start Sharing** and approve any system screen-capture prompt. Select **Stop** to abort while capture is starting. Once connected, the receiver displays your screen automatically. If the receiver is busy with another active cast, wait until it is free and try again.
-5. **Control the cast**: While casting, the **Cast** view shows the live status (**Sharing** or **Sharing without audio**), **Receiver**, **Source**, and **Playback Audio** (**Requested** or **Off**). Turn on **Show Stats** under **Options** (the gear icon in the header bar on desktop, or in the side panel on Android) to display live cast statistics in a floating top-left overlay that stays clear of the cast card and below open menus or panels. Select **Stop** (or **Disconnect** on the receiver) to end the cast.
+5. **Control the cast**: While casting, the **Cast** view shows the live status (**Sharing** or **Sharing without audio**), **Receiver**, **Source**, and **Playback Audio** (**Requested** or **Off**). Turn on **Show Stats** under **Options** (the gear icon in the header bar on desktop, or in the side panel on Android) to see live statistics beside or below the cast card. Select **Stop** (or **Disconnect** on the receiver) to end the cast.
 
 **Nearby Receivers** finds other Softscreen devices in **Receive** mode on the local network (excluding the current device). Discovery relies on local network multicast; manual entry under **Receiver Address** works whenever the devices can reach each other.
 
@@ -261,7 +261,7 @@ When video is streaming on the receiver, the overlay displays in the top-left co
 
 ### Sender Stats
 
-- **Softscreen app**: While casting, **Show Stats** displays a floating top-left overlay (staying below open menus or panels, with a `-` placeholder until the first reading arrives). On narrow windows, the **Cast** card stays clear below the overlay so they do not overlap. The overlay reports **Media Sent**, **Encoded Video** (measured encoded resolution and frame rate), **Video Stream**, **Audio Stream** (when active), and **Network RTT** (when measured).
+- **Softscreen app**: While casting, **Show Stats** puts the stats panel to the right of the cast card if there is room, or below it otherwise. If the window is too short, the card and panel scroll together. The panel shows `-` until the first reading arrives. It reports **Media Sent**, **Encoded Video** (measured encoded resolution and frame rate), **Video Stream**, **Audio Stream** (when active), and **Network RTT** (when measured).
 - **Browser sender**: A separate **Show Stats** disclosure below **Stop** appears once connected (resets on page reload and is independent of the app preference) and displays the same sender labels from sampled browser WebRTC reports.
 
 **Media Sent** and **Media Received** accumulate across automatic reconnects within the same cast and reset if **Pair Again** starts a new session. **Media Sent** can be higher than **Media Received** when packets are lost on the network.
