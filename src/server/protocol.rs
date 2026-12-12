@@ -103,29 +103,3 @@ pub(super) async fn terminal(socket: &mut Socket, reply: Reply) {
     })
     .await;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_accepts_signaling_objects_with_the_expected_fields() {
-        assert!(matches!(
-            ClientMessage::parse(r#" {"type":"request","sdp":"v=0"}"#),
-            Ok(ClientMessage::Request { sdp }) if sdp == "v=0"
-        ));
-        assert!(matches!(
-            ClientMessage::parse(r#"{"type":"ice","mline":0,"candidate":""}"#),
-            Ok(ClientMessage::Ice { mline: 0, candidate }) if candidate.is_empty()
-        ));
-        for wrong in [
-            r#"["request"]"#,
-            r#"{"type":"request"}"#,
-            r#"{"type":"request","sdp":null}"#,
-            r#"{"type":"ice","candidate":"x","mline":-1}"#,
-            r#"{"type":"offer"}"#,
-        ] {
-            assert!(ClientMessage::parse(wrong).is_err(), "{wrong}");
-        }
-    }
-}

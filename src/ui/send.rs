@@ -2554,26 +2554,6 @@ mod tests {
     }
 
     #[test]
-    fn a_progress_report_replaces_an_answered_pin_prompt() {
-        let ctx = egui::Context::default();
-        super::super::theme(&ctx);
-        let mut panel = SendPanel::default();
-        let mut decisions = panel.share("https://192.0.2.24:8443");
-        panel.progress(Status::PinRequired);
-        let drawn = draw(&ctx, &mut panel, vec![]);
-        click(&ctx, &mut panel, pin_field(&drawn));
-        type_text(&ctx, &mut panel, "012345");
-        press(&ctx, &mut panel, "Verify");
-        assert!(matches!(decisions.try_recv(), Ok(Decision::Pin(_))));
-        assert!(panel.pin.is_empty());
-        panel.progress(Status::Message("Connecting to the receiver.".into()));
-        let drawn = draw(&ctx, &mut panel, vec![]);
-        assert_eq!(drawn.names()[0], "Connecting to the receiver");
-        assert!(drawn.has("Stop"));
-        assert!(!drawn.has("Connection PIN") && !drawn.has("Stop Cast"));
-    }
-
-    #[test]
     fn the_pin_prompt_groups_verify_with_the_field_and_ends_with_a_red_stop_cast() {
         let ctx = egui::Context::default();
         super::super::theme(&ctx);

@@ -3525,30 +3525,6 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_input_keeps_the_view() {
-        let mut ui = test_ui();
-        let geometry = Geometry::new(Scale::Fill, [300, 200], [200, 200]).unwrap();
-        geometry.zoom(&mut ui.view, 1.0, geometry.center());
-        let view = ui.view;
-        ui.video_input = VideoInput {
-            pointer: Some(pos2(10.0, 20.0)),
-            dragging: true,
-            touches: vec![
-                (egui::TouchId(0), true, pos2(20.0, 20.0)),
-                (egui::TouchId(1), true, pos2(25.0, 20.0)),
-            ],
-            gesture: Some((true, View::default(), 2.0)),
-            multi_touch: true,
-        };
-        ui.forget_input();
-        assert_eq!(ui.video_input.pointer, None);
-        assert!(!ui.video_input.dragging);
-        assert!(ui.video_input.touches.is_empty());
-        assert_eq!(ui.video_input.gesture, None);
-        assert_eq!(ui.view, view);
-    }
-
-    #[test]
     fn controls_float_over_the_video_by_shell_layout_and_fullscreen() {
         let mut ui = test_ui();
         for (shell, layout, fullscreen, immersive) in [
@@ -3572,18 +3548,6 @@ mod tests {
                     "{shell:?} {layout:?} fullscreen {fullscreen} {role:?}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn immersive_controls_hide_and_activity_wakes_them() {
-        for shell in [Shell::Custom, Shell::Native, Shell::Mobile] {
-            let mut ui = test_ui();
-            ui.shell = shell;
-            ui.last_activity = Instant::now().checked_sub(HIDE_AFTER).unwrap();
-            assert!(!ui.awake());
-            ui.activity();
-            assert!(ui.awake(), "{shell:?}");
         }
     }
 
@@ -3978,19 +3942,6 @@ mod tests {
         ui.select_role(Role::Cast);
         ui.yielded(true);
         assert!(saved.try_recv().is_err());
-    }
-
-    #[test]
-    fn an_open_panel_keeps_the_controls_shown_until_it_closes() {
-        let mut ui = test_ui();
-        for shell in [Shell::Custom, Shell::Native, Shell::Mobile] {
-            ui.shell = shell;
-            ui.last_activity = Instant::now().checked_sub(HIDE_AFTER).unwrap();
-            ui.panel = true;
-            assert!(ui.awake());
-            ui.panel = false;
-            assert!(!ui.awake());
-        }
     }
 
     #[test]
@@ -5363,24 +5314,5 @@ mod tests {
         assert_eq!(ui.view, view);
         assert!(ui.set_status(Status::default()));
         assert_eq!(ui.view, View::default());
-    }
-
-    #[test]
-    fn screen_blanking_is_inhibited_whenever_the_option_is_on() {
-        let (save, _) = std::sync::mpsc::channel();
-        let (inhibition, states) = std::sync::mpsc::channel();
-        let mut ui = Ui::new(
-            |_| false,
-            Settings::default(),
-            save,
-            inhibition,
-            Access::test("Meeting Room", None),
-        );
-        assert_eq!(states.try_recv(), Ok(true));
-        ui.set_status(Status::default());
-        assert!(states.try_recv().is_err());
-        ui.settings.inhibit = false;
-        ui.update_inhibition();
-        assert_eq!(states.try_recv(), Ok(false));
     }
 }

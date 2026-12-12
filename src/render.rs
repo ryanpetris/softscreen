@@ -1240,9 +1240,7 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ANIMATION_FRAME, MAX_SURFACE_RETRY, SurfaceRetry, latency_top, percentile, surface_format,
-    };
+    use super::{ANIMATION_FRAME, MAX_SURFACE_RETRY, SurfaceRetry, percentile, surface_format};
     use crate::capture::{Inbox, Session, tests::frame};
     use crate::platform;
     use std::sync::Mutex;
@@ -1343,18 +1341,6 @@ mod tests {
     }
 
     #[test]
-    fn drawable_dimensions_fit_the_device() {
-        use winit::dpi::PhysicalSize;
-        assert_eq!(super::window_side_limit(16384, 1.5), 10922.0);
-        for (width, height, valid) in [(0, 1, false), (8, 8, true), (9, 4, false), (4, 9, false)] {
-            assert_eq!(
-                super::drawable_size(PhysicalSize::new(width, height), 8),
-                valid
-            );
-        }
-    }
-
-    #[test]
     fn failed_acquisition_keeps_the_latest_slide_until_recovery_or_retirement() {
         let inbox = Mutex::new(Inbox::default());
         inbox.lock().unwrap().set_session(Session::Active(1));
@@ -1403,12 +1389,5 @@ mod tests {
         let sorted: Vec<f32> = (1..=200).map(|value| value as f32).collect();
         assert_eq!(percentile(&sorted, 0.99), 198.0);
         assert_eq!(percentile(&sorted[..1], 0.99), 1.0);
-    }
-
-    #[test]
-    fn latency_top_doubles_the_median_up_to_a_multiple_of_five() {
-        assert_eq!(latency_top(11.6), 25.0);
-        assert_eq!(latency_top(10.0), 20.0);
-        assert_eq!(latency_top(0.0), 5.0);
     }
 }

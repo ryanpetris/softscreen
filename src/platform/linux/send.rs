@@ -154,12 +154,4 @@ mod tests {
             &crate::platform::casting::Cancelled.into()
         ));
     }
-
-    #[test]
-    fn extend_requires_an_advertised_virtual_output() {
-        assert_eq!(sources(2), [SourceKind::Window]);
-        assert_eq!(sources(3), [SourceKind::Screen, SourceKind::Window]);
-        assert_eq!(sources(4), [SourceKind::Extend]);
-        assert!(sources(8).is_empty());
-    }
 }

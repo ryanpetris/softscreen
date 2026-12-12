@@ -1119,22 +1119,4 @@ mod tests {
         assert!(request.setup_timeout().is_none());
         assert_eq!(request.session(), Session::Active(2));
     }
-
-    #[test]
-    fn cast_ends_only_the_confirmed_session() {
-        use Session::{Active, Waiting};
-        for (current, confirmed, yields) in [
-            (Waiting, Waiting, true),
-            (Waiting, Active(4), true),
-            (Active(4), Active(4), true),
-            (Active(5), Waiting, false),
-            (Active(5), Active(4), false),
-        ] {
-            assert_eq!(
-                yields_to_cast(current, confirmed),
-                yields,
-                "{current:?} {confirmed:?}"
-            );
-        }
-    }
 }

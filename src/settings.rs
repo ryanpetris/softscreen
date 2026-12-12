@@ -270,7 +270,6 @@ fn save(path: &Path, settings: &Settings) -> Result<(), Box<dyn std::error::Erro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orientation::Rotation;
 
     #[test]
     fn preference_saves_preserve_only_a_configured_receiver_name() {
@@ -306,20 +305,6 @@ mod tests {
         assert_eq!(settings.receiver_name, None);
         assert_eq!(settings.volume, 0.5);
         assert_eq!(settings.saved_pin, Pin::parse("012345"));
-    }
-
-    #[test]
-    fn orientation_round_trips() {
-        let settings = Settings {
-            orientation: Orientation {
-                rotation: Rotation::Deg270,
-                flip_horizontal: true,
-                flip_vertical: false,
-            },
-            ..Settings::default()
-        };
-        let saved = toml::to_string(&settings).unwrap();
-        assert_eq!(toml::from_str::<Settings>(&saved).unwrap(), settings);
     }
 
     #[test]

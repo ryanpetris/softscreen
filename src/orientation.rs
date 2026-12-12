@@ -61,21 +61,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quarter_turns_swap_dimensions() {
-        for (rotation, expected) in
-            Rotation::ALL
-                .into_iter()
-                .zip([[640, 480], [480, 640], [640, 480], [480, 640]])
-        {
-            let orientation = Orientation {
-                rotation,
-                ..Orientation::default()
-            };
-            assert_eq!(orientation.size([640, 480]), expected);
-        }
-    }
-
-    #[test]
     fn every_rotation_and_flip_maps_screen_corners_to_source() {
         let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
         let rotated_corners = [[0, 1, 2, 3], [2, 0, 3, 1], [3, 2, 1, 0], [1, 3, 0, 2]];

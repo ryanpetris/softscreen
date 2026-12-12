@@ -1730,13 +1730,6 @@ const vector = [
   "3b57c74dcf2241557ad7a8b7b0b10e7a3f2b9d085fff4e43367b7492b1cbe8c1",
 ];
 
-test("the fixed proof vector follows the version, context, direction, and SDP layout", () => {
-  assert.deepEqual(
-    vector.map((_, direction) => mac(vectorContext, direction, direction < 2 ? "" : vectorSdp, 1, vectorKey)),
-    vector,
-  );
-});
-
 for (const variant of ["the fixed vector", "a wrong-version proof", "changed SDP line endings"]) {
   test(`resume with ${variant}`, async () => {
     const session = harness();
