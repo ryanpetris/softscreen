@@ -2730,7 +2730,7 @@ fn readout(
     });
     let mut toggle = Rect::NOTHING;
     let mut audio_toggle = None;
-    let readout = readout_area(ctx, "readout", top, |ui| {
+    let readout = readout_area(ctx, top, |ui| {
         let number = text_width(ui, "999.9");
         ui.horizontal(|ui| {
             ui.label(format!(
@@ -2930,11 +2930,10 @@ fn cast_readout(ui: &mut egui::Ui, rows: Vec<(&str, String)>) {
 /// stays below foreground menus and panels and takes no input.
 fn readout_area(
     ctx: &egui::Context,
-    id: &str,
     top: f32,
     contents: impl FnOnce(&mut egui::Ui),
 ) -> egui::InnerResponse<()> {
-    egui::Area::new(Id::unique(id))
+    egui::Area::new(Id::unique("readout"))
         .order(Order::Middle)
         .fixed_pos(pos2(READOUT_LEFT, top + 12.0))
         .interactable(false)
