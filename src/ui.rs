@@ -25,7 +25,7 @@ use crate::orientation::{Orientation, Rotation};
 use crate::platform::{self, Shell, monotonic_now};
 use crate::render::{STALE, Sample, Stats, WINDOW};
 use crate::scale::{Geometry, Scale, View};
-use crate::settings::{Access, Layout, Pin, PlaybackMode, Settings};
+use crate::settings::{Access, Layout, Pin, PlaybackMode, Role, Settings};
 
 mod send;
 use send::SendPanel;
@@ -112,14 +112,6 @@ const SHADOW: Shadow = Shadow {
     spread: 0,
     color: Color32::from_black_alpha(90),
 };
-
-/// Whether the app receives screens or casts its own. The listener runs only
-/// while receiving, so the two never overlap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Role {
-    Receive,
-    Cast,
-}
 
 /// A role switch that waits for the viewer to confirm ending a share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,10 +223,10 @@ impl Ui {
         inhibition: Sender<bool>,
         access: Access,
     ) -> Self {
-        let ui = Self {
+        let mut ui = Self {
             shell: platform::SHELL,
             send: SendPanel::default(),
-            role: Role::Receive,
+            role: settings.role,
             confirm: None,
             yielding: None,
             receive_after_stop: false,
@@ -278,6 +270,12 @@ impl Ui {
             menu_open: false,
             shown: 0.0,
         };
+        if ui.observed {
+            match ui.role {
+                Role::Cast => ui.send.discover(),
+                Role::Receive => ui.receive(),
+            }
+        }
         ui.update_inhibition();
         ui
     }
@@ -354,7 +352,7 @@ impl Ui {
     /// Whether Cast shows the nearby receivers to choose from, so discovery
     /// should look for them.
     pub(crate) fn browsing_nearby(&self) -> bool {
-        self.role == Role::Cast && self.yielding.is_none() && self.send.browsing()
+        self.role == Role::Cast && self.can_select_role() && self.send.browsing()
     }
 
     fn can_select_role(&self) -> bool {
@@ -415,8 +413,9 @@ impl Ui {
             // when it returns to Receive.
             if self.shell == Shell::Custom && self.settings.layout == Layout::Immersive {
                 self.settings.layout = Layout::Framed;
-                self.save_settings();
             }
+            self.settings.role = Role::Cast;
+            self.save_settings();
             self.send.discover();
         } else {
             self.role = Role::Receive;
@@ -433,14 +432,15 @@ impl Ui {
         }
     }
 
-    /// Shows Receive and starts the receiver, unless the first report on the
-    /// platform service is still to come and starts it instead.
+    /// Starts the listener after the platform confirms no cast is active.
     fn receive(&mut self) {
         self.role = Role::Receive;
-        self.receive_after_stop = false;
-        if self.observed {
-            (self.send_command)(Command::Receive);
+        if self.settings.role != Role::Receive {
+            self.settings.role = Role::Receive;
+            self.save_settings();
         }
+        self.receive_after_stop = false;
+        (self.send_command)(Command::Receive);
     }
 
     /// Switches to Receive if a stop asked for it and the sender is idle.
@@ -478,7 +478,7 @@ impl Ui {
                 self.cast(Session::Waiting);
             }
         } else if first && receiving {
-            (self.send_command)(Command::Receive);
+            self.receive();
         }
         if !running && !self.send.busy() {
             self.sender_idle();
@@ -488,20 +488,15 @@ impl Ui {
         }
     }
 
-    /// Handles Android's Back after `escape` declines it. A cast goes to the
-    /// background, an idle Cast returns to Receive, and otherwise the app
-    /// closes, which this returns.
+    /// Returns whether Back should close the app after menus and dialogs close.
     #[cfg(target_os = "android")]
     pub fn back(&mut self) -> bool {
-        if self.send.casting() && !self.send.stopping() {
-            if let Err(error) = platform::background_cast() {
-                self.send
-                    .progress(crate::sender::Status::Message(error.to_string()));
-            }
-        } else if self.role == Role::Cast {
-            self.select_role(Role::Receive);
-        } else {
+        if !self.send.casting() || self.send.stopping() {
             return true;
+        }
+        if let Err(error) = platform::background_cast() {
+            self.send
+                .progress(crate::sender::Status::Message(error.to_string()));
         }
         false
     }
@@ -1236,7 +1231,7 @@ impl Ui {
             .rect
     }
 
-    /// Shows Receive and Cast as two text tabs, one always selected.
+    /// Shows Cast and Receive as two text tabs, one always selected.
     fn role_selector(&mut self, ui: &mut egui::Ui) {
         let mut picked = None;
         Frame::new()
@@ -1250,7 +1245,7 @@ impl Ui {
                 if !self.can_select_role() {
                     ui.disable();
                 }
-                for (role, label) in [(Role::Receive, "Receive"), (Role::Cast, "Cast")] {
+                for (role, label) in [(Role::Cast, "Cast"), (Role::Receive, "Receive")] {
                     if segment(ui, self.role == role, label, vec2(0.0, 26.0)) {
                         picked = Some(role);
                     }
@@ -1277,6 +1272,9 @@ impl Ui {
             if yielding {
                 status_title(ui, Mark::Busy, "Stopping the receiver");
             } else {
+                if !self.observed {
+                    ui.disable();
+                }
                 send.controls(ui, shell);
             }
         });
@@ -3443,7 +3441,11 @@ mod tests {
         let (save, _) = std::sync::mpsc::channel();
         let (inhibition, _) = std::sync::mpsc::channel();
         let access = Access::test("Meeting Room", Pin::parse("048213"));
-        Ui::new(|_| false, Settings::default(), save, inhibition, access)
+        let settings = Settings {
+            role: Role::Receive,
+            ..Settings::default()
+        };
+        Ui::new(|_| false, settings, save, inhibition, access)
     }
 
     /// A report that the service casts `id` with `status`.
@@ -3567,6 +3569,7 @@ mod tests {
             (at("Receive"), at("Cast"), bar)
         };
         let (receive, cast, bar) = tabs(&mut ui);
+        assert!(cast.right() < receive.left());
         // Areas snap to whole pixels.
         assert!((bar.center().x - size.x / 2.0).abs() <= 0.5, "{bar:?}");
         assert_eq!(bar.bottom(), size.y - BAR_MARGIN);
@@ -3915,6 +3918,36 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn startup_defaults_to_cast_and_restores_the_saved_role() {
+        let (commands, sent) = mpsc::channel();
+        let (save, saved) = mpsc::channel();
+        let open = |settings| {
+            let commands = commands.clone();
+            Ui::new(
+                move |command| commands.send(command).is_ok(),
+                settings,
+                save.clone(),
+                mpsc::channel().0,
+                Access::test("Meeting Room", None),
+            )
+        };
+        let mut ui = open(toml::from_str("volume = 0.5").unwrap());
+        assert_eq!(ui.role, Role::Cast);
+        assert!(sent.try_recv().is_err());
+        assert!(card_text(&mut ui, 960.0, 540.0).contains(&"Checking capture sources".into()));
+
+        ui.select_role(Role::Receive);
+        assert_eq!(sent.try_recv(), Ok(Command::Receive));
+        let config = toml::to_string(&saved.try_recv().unwrap()).unwrap();
+        let ui = open(toml::from_str(&config).unwrap());
+        assert_eq!(ui.role, Role::Receive);
+        assert_eq!(ui.settings.volume, 0.5);
+        assert_eq!(sent.try_recv(), Ok(Command::Receive));
+        assert!(saved.try_recv().is_err());
+    }
+
     #[test]
     fn casting_from_the_immersive_layout_frames_the_window() {
         let (mut ui, _sent) = role_ui();
@@ -3936,11 +3969,16 @@ mod tests {
         ui.yielded(true);
         assert_eq!(ui.role, Role::Cast);
         assert_eq!(ui.settings.layout, Layout::Framed);
-        assert_eq!(saved.try_recv().unwrap().layout, Layout::Framed);
-        // A framed window stays as it is.
+        let settings = saved.try_recv().unwrap();
+        assert_eq!(
+            (settings.role, settings.layout),
+            (Role::Cast, Layout::Framed)
+        );
         ui.select_role(Role::Receive);
+        assert_eq!(saved.try_recv().unwrap().role, Role::Receive);
         ui.select_role(Role::Cast);
         ui.yielded(true);
+        assert_eq!(saved.try_recv().unwrap().role, Role::Cast);
         assert!(saved.try_recv().is_err());
     }
 
@@ -4534,6 +4572,17 @@ mod tests {
     #[test]
     fn the_receiver_waits_for_the_first_report_on_the_service() {
         let stop = |_, _| {};
+        // Cast waits to check sources until the service reports that it is idle.
+        let (mut ui, sent) = role_ui();
+        ui.observed = false;
+        ui.role = Role::Cast;
+        ui.settings.role = Role::Cast;
+        assert!(!ui.browsing_nearby());
+        assert!(!ui.can_select_role());
+        ui.set_background(BackgroundCast::Idle);
+        assert!(card_text(&mut ui, 960.0, 540.0).contains(&"Checking capture sources".into()));
+        assert!(sent.try_recv().is_err());
+
         // Reattaching to a running cast keeps the receiver off.
         let (mut ui, sent) = role_ui();
         ui.observed = false;

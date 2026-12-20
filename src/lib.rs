@@ -41,7 +41,7 @@ pub use platform::monotonic_now;
 use platform::{clipboard, inhibit};
 use render::Renderer;
 use scale::View;
-use settings::{Access, Settings};
+use settings::{Access, Role, Settings};
 use ui::{CopyInput, Ui};
 
 pub(crate) const DEFAULT_PORT: u16 = 62374;
@@ -345,7 +345,7 @@ impl<T> ApplicationHandler<Event> for App<T> {
         let mut redraw = false;
         let mut unhandled_escape = false;
         let keyboard_input = matches!(event, WindowEvent::KeyboardInput { .. });
-        let sender_input = keyboard_input && ui.role() == ui::Role::Cast;
+        let sender_input = keyboard_input && ui.role() == Role::Cast;
         let text_edit = keyboard_input && renderer.egui_ctx().text_edit_focused();
         let navigation = matches!(
             &event,
@@ -443,7 +443,7 @@ impl<T> ApplicationHandler<Event> for App<T> {
                     // Cast on a desktop shows in a window.
                     PhysicalKey::Code(KeyCode::F11)
                         if platform::SHELL != platform::Shell::Mobile
-                            && ui.role() == ui::Role::Receive =>
+                            && ui.role() == Role::Receive =>
                     {
                         ui::toggle_fullscreen(&window);
                     }
@@ -504,7 +504,7 @@ impl<T> ApplicationHandler<Event> for App<T> {
                 },
             );
             #[cfg(target_os = "linux")]
-            if ui.frame_clipboard && ui.role() == ui::Role::Receive && activates(&event) {
+            if ui.frame_clipboard && ui.role() == Role::Receive && activates(&event) {
                 renderer.handle_input(ui, &self.audio);
                 window.request_redraw();
             }
@@ -752,8 +752,8 @@ pub fn run(event_loop: EventLoop<Event>) -> Result<(), Box<dyn Error>> {
 }
 
 /// Starts the receiver with the native event proxy, frame inbox, session commands, and audio output.
-/// Keep the command receiver open until the listener is down and resolve pending
-/// cast requests with `Event::Yielded`.
+/// Wait for `Command::Receive` before listening. Keep the command receiver open
+/// until the listener is down and resolve pending cast requests with `Event::Yielded`.
 pub fn run_with_receiver<T>(
     event_loop: EventLoop<Event>,
     start: impl FnOnce(

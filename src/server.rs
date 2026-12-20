@@ -630,8 +630,7 @@ async fn run(
     let mut foreground = false;
     #[cfg(not(target_os = "android"))]
     let foreground = true;
-    // Android waits for the UI to learn whether its service is casting.
-    let mut receiving = cfg!(not(target_os = "android"));
+    let mut receiving = false;
     let mut preferred_port = DEFAULT_PORT;
     let mut listener: Option<Listener> = None;
     let mut client: Option<Client> = None;

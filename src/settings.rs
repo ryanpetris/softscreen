@@ -15,6 +15,14 @@ use crate::scale::Scale;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum Role {
+    #[default]
+    Cast,
+    Receive,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Layout {
     #[default]
     Framed,
@@ -33,6 +41,7 @@ pub enum PlaybackMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub role: Role,
     #[serde(
         deserialize_with = "load_receiver_name",
         skip_serializing_if = "Option::is_none"
@@ -62,6 +71,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            role: Role::default(),
             receiver_name: None,
             orientation: Orientation::default(),
             scale: Scale::default(),

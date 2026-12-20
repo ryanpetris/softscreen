@@ -202,8 +202,7 @@ pub enum Command {
     /// confirmed. The receiver yields only while it holds that exact session,
     /// or none, and answers with `Event::Yielded`.
     Cast(Session),
-    /// Starts receiving. On Android the listener stays off until the first
-    /// of these, so a cast the service owns never overlaps it.
+    /// Starts the listener when the app enters Receive mode.
     Receive,
 }
 

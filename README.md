@@ -34,7 +34,7 @@
 Most screen-sharing tools route through remote servers, require accounts, or bundle heavy remote-desktop suites. Softscreen is built for one thing: **fast, private screen sharing directly over your local network**.
 
 - **Direct and private**: Between Softscreen peers, signaling uses HTTPS over your local Wi-Fi or Ethernet, and media travels directly over encrypted WebRTC.
-- **Cross-platform, plus browser casting**: Run Softscreen in **Receive** or **Cast** mode on Linux, Windows, macOS (Apple Silicon), and Android, or cast directly from desktop Chrome or Brave with no app install on the sending computer.
+- **Cross-platform, plus browser casting**: Run Softscreen in **Cast** or **Receive** mode on Linux, Windows, macOS (Apple Silicon), and Android, or cast directly from desktop Chrome or Brave with no app install on the sending computer.
 - Native Linux, Windows, macOS, and Android senders include [Google Cast and DLNA streaming](docs/usage.md#casting-to-a-tv). DLNA streams may be unencrypted.
 - **PIN-protected by default**: Receivers display a six-digit PIN so only senders you approve can connect, or turn PIN protection off for instant sharing on a trusted network.
 - **Tuned playback modes**: Switch live between **Fast** (lowest latency for interactive use and games), **Balanced** (synced audio and video), and **Smooth** (extra audio buffering for movies), with optional playback audio.
@@ -60,19 +60,19 @@ See the [Installation Guide](docs/installation.md) for system requirements, perm
 
 ## Quick Start
 
-Connect both devices to the same local Wi-Fi or Ethernet network.
+Connect both devices to the same local Wi-Fi or Ethernet network. Softscreen opens in **Cast** by default and remembers your last mode.
 
 ### Cast Between Two Softscreen Apps
 
-1. **Open Softscreen on the receiver**: It starts in **Receive** mode and shows its network address and six-digit **Connection PIN**.
-2. **Switch to Cast on the sender**: Choose the receiver under **Nearby Receivers** (or enter its address under **Receiver Address** and select **Connect**).
+1. Open Softscreen on the receiver, select **Receive**, and read its network address and six-digit **Connection PIN**.
+2. Select **Cast** on the sender. Choose the receiver under **Nearby Receivers**, or enter its address under **Receiver Address** and select **Connect**.
 3. **Verify and share**: Enter the six-digit PIN if prompted, choose a source (and optionally turn on **Include Playback Audio**), and select **Start Sharing**.
 
 Once connected, your screen appears on the receiver automatically—no action is needed at the receiving device.
 
 ### Cast from Desktop Chrome or Brave
 
-1. **Trust the receiver once**: [Export, verify, and import the receiver's certificate](docs/usage.md#casting-from-chrome-or-brave) into your sending Chrome or Brave profile.
+1. Select **Receive** on the receiver, then [export, verify, and import its certificate](docs/usage.md#casting-from-chrome-or-brave) into your sending Chrome or Brave profile.
 2. **Open the receiver URL**: Enter the receiver's address (`IP:port`) or open the full URL from **Receiver** > **Browser Setup** > **Browser Link**.
 3. **Verify and share**: Enter the six-digit PIN if prompted, click **Share**, and choose a tab, window, or screen.
 

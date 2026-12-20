@@ -29,7 +29,7 @@ Softscreen shares screens over your local network between Linux, Windows, macOS,
 
 ## Setting Up a Receiver
 
-Softscreen opens in **Receive** mode by default (except on Android when reattaching to an active outgoing cast). While waiting for a connection, the **Receive** screen displays:
+Softscreen opens in **Cast** by default and remembers your last mode, **Cast** or **Receive**. Select **Receive** to wait for a connection. While waiting, the **Receive** screen displays the following information.
 
 - Your device name
 - The receiver's active address and port (`IP:port` for IPv4 or `[addr]:port` for IPv6, defaulting to `62374`)
@@ -41,7 +41,7 @@ If no address appears, connect the device to your local network and check again.
 
 Open **Receiver** (the arrow-into-square icon in the header bar, or the **Receiver** section in the side panel) to manage access:
 
-- **Connection PIN**: Softscreen generates a fresh random PIN each time it starts and keeps it when you switch between **Receive** and **Cast**. Replace the existing digits by typing or pasting a custom six-digit PIN (leading zeros are preserved, spaces are ignored when pasting a grouped PIN, and it takes effect once all six digits are entered) or select **New PIN** to generate another.
+- **Connection PIN**: Softscreen generates a fresh random PIN each time it starts and keeps it when you switch between **Cast** and **Receive**. Replace the existing digits by typing or pasting a custom six-digit PIN (leading zeros are preserved, spaces are ignored when pasting a grouped PIN, and it takes effect once all six digits are entered) or select **New PIN** to generate another.
 - **Keep This PIN**: Turn this on to reuse the same PIN across app restarts.
 - **Require PIN**: On by default. Senders must verify the six-digit PIN before sharing; once connected, playback starts automatically on the receiver with no action needed. Turn **Require PIN** off to leave the receiver open so senders can start sharing immediately after picking a source. Saved across restarts.
 - **Show PIN on Screen**: Available during an active session when **Require PIN** is on. Displays the device name, address, and PIN over the video until you turn it off, disable **Require PIN**, or the session ends.
@@ -51,7 +51,7 @@ Changing **Require PIN** or the PIN digits requires any sender that has not yet 
 
 ## Casting from the Softscreen App
 
-1. **Choose a receiver**: On the sending device, switch to **Cast** mode to open **Choose a Receiver**.
+1. **Choose a receiver**: On the sending device, select **Cast** to open **Choose a Receiver**.
    - Choose a named row in **Nearby Receivers**, or enter a hostname or IP address under **Receiver Address** and select **Connect**. A lock indicates PIN protection.
    - For a direct Softscreen connection, include the port in `host:port`, `[IPv6]:port`, or an HTTPS URL. Use **Paste** on Android, `Ctrl+V` on Linux or Windows, or `Cmd+V` on macOS.
 2. **Verify the PIN**: If prompted, enter the six-digit **Connection PIN** shown on the receiver and select **Verify** (spaces are ignored if you paste a grouped PIN). Repeated PIN checks from the same device are briefly paced, so retries may take a moment. This step is skipped when **Require PIN** is off on the receiver. Select **Cancel** at any time before sharing starts to abort.
@@ -91,7 +91,7 @@ Desktop Chrome and Brave can cast a tab, window, or screen directly to a Softscr
 
 ### 1. Export the Receiver Certificate
 
-1. On the receiver, open **Receiver** > **Browser Setup** > **Issuer Certificate** and select **Export Issuer**.
+1. On the receiver, select **Receive**, then open **Receiver** > **Browser Setup** > **Issuer Certificate** and select **Export Issuer**.
    - **Desktop**: Saves `Softscreen-issuer-<first 12 fingerprint digits>.pem` in your Downloads folder and displays its path.
    - **Android**: Export while idle, choose a destination in the system file picker, and save `Softscreen-issuer.pem`.
 2. Copy only that exported `.pem` file to the sending computer (for example, over USB). Keep **Issuer Fingerprint (SHA-256)** handy under **Receiver** > **Browser Setup** > **Issuer Certificate**, along with the address on the **Receive** screen (or the full URL under **Browser Setup** > **Browser Link**).
@@ -147,12 +147,12 @@ Each cast starts a fresh session. After an abrupt connection drop, the receiver 
 
 ### Switching Modes
 
-Softscreen runs in one mode at a time: **Receive** or **Cast**. Entering **Cast** mode stops the receiver's local listener and network advertising.
+Softscreen runs in one mode at a time. It opens in **Cast** by default and remembers your last mode. On Android, reopening an active cast still shows **Cast**. Entering **Cast** mode stops the receiver's local listener and network advertising.
 
-- Switching from **Receive** to **Cast** during an active incoming session prompts for **Disconnect and Cast** or **Keep Receiving**.
 - Switching from **Cast** to **Receive** during an active outgoing cast prompts for **Stop and Receive** or **Keep Casting**.
+- Switching from **Receive** to **Cast** during an active incoming session prompts for **Disconnect and Cast** or **Keep Receiving**.
 
-The confirmation dialog opens with no button focused, so pressing `Tab` focuses **Keep Receiving** or **Keep Casting** first. Press `Esc`, press **Back** on Android, or click/tap the dimmed area outside the dialog to dismiss it and keep your current mode. In a framed desktop window, header app controls stay disabled while the dialog is open, while moving the window and using window buttons remain available.
+The confirmation dialog opens with no button focused, so pressing `Tab` focuses **Keep Casting** or **Keep Receiving** first. Press `Esc`, press **Back** on Android, or click/tap the dimmed area outside the dialog to dismiss it and keep your current mode. In a framed desktop window, header app controls stay disabled while the dialog is open, while moving the window and using window buttons remain available.
 
 ### Linux and Windows
 
@@ -161,12 +161,12 @@ Softscreen uses a clean, borderless window (minimum size 640x360). When not maxi
 In **Receive** mode, you can switch between two layouts; **Cast** mode always uses the **Framed** window:
 
 - **Framed** (default): Shows a compact header bar across the top of the window.
-  - **Left side**: The **Receive** / **Cast** selector. In **Receive** mode, this is followed by four icon menus—**Receiver** (arrow into square), **Scale** (resize outline), **Orientation** (rotating rectangle, enabled during an active session), and **Options** (gear, containing **Playback**, **Show Stats**, and **Keep Screen Awake**)—plus the mute button and volume slider when audio is active. In **Cast** mode, it is followed by **Options** (gear, containing **Show Stats** and **Keep Screen Awake**). **Receiver** and **Options** stay open while you adjust settings.
+  - **Left side**: The **Cast** / **Receive** selector. In **Receive** mode, this is followed by four icon menus—**Receiver** (arrow into square), **Scale** (resize outline), **Orientation** (rotating rectangle, enabled during an active session), and **Options** (gear, containing **Playback**, **Show Stats**, and **Keep Screen Awake**)—plus the mute button and volume slider when audio is active. In **Cast** mode, it is followed by **Options** (gear, containing **Show Stats** and **Keep Screen Awake**). **Receiver** and **Options** stay open while you adjust settings.
   - **Right side**: **Copy Frame**, **Immersive** layout toggle, and **Fullscreen** toggle appear in **Receive** mode only; Minimize, Maximize, and Close buttons always appear.
   - **Window actions**: Drag empty space on the header bar to move the window, double-click it to maximize or restore, or right-click it to open the system window menu.
   - Switching from **Receive** to **Cast** while in **Immersive** layout or fullscreen automatically returns to the framed window (and saves **Framed** layout once the receiver yields).
 - **Immersive** (**Receive** mode only): Hides the header bar without resizing the window so video fills the frame edge to edge (fullscreen always uses this layout). Switching to **Cast** returns to the framed window.
-  - Move the pointer or press `Tab` to reveal a floating bottom bar holding the **Receive** / **Cast** selector, **Side Panel** (sliders), **Copy Frame**, **Framed Layout** (which also exits fullscreen), **Fullscreen**, and **Close**.
+  - Move the pointer or press `Tab` to reveal a floating bottom bar holding the **Cast** / **Receive** selector, **Side Panel** (sliders), **Copy Frame**, **Framed Layout** (which also exits fullscreen), **Fullscreen**, and **Close**.
   - The side panel holds **Receiver**, **Scale**, **Orientation**, **Audio** (when available), **Playback**, and **Options**. Close it with the side-panel button, `Esc`, or by clicking outside the panel and bar.
   - The floating bar and mouse cursor automatically hide after 2 seconds of inactivity unless the pointer is over the bar, a control has keyboard focus, or a menu, confirmation dialog, or side panel is open.
   - To move an Immersive window on Linux, use your desktop's window-move shortcut (such as `Super+drag` on GNOME). On Windows, switch to **Framed** layout and drag the header bar.
@@ -175,18 +175,18 @@ In **Receive** mode, you can switch between two layouts; **Cast** mode always us
 
 Softscreen uses the standard macOS window frame with an integrated header bar (minimum size 640x360):
 
-- The standard macOS close, minimize, and zoom buttons appear on the left, followed by the **Receive** / **Cast** selector, then **Receiver**, **Scale**, **Orientation**, **Options**, and audio controls in **Receive** mode, or **Options** in **Cast** mode. **Copy Frame** and **Fullscreen** sit on the right in **Receive** mode only.
+- The standard macOS close, minimize, and zoom buttons appear on the left, followed by the **Cast** / **Receive** selector, then **Receiver**, **Scale**, **Orientation**, **Options**, and audio controls in **Receive** mode, or **Options** in **Cast** mode. **Copy Frame** and **Fullscreen** sit on the right in **Receive** mode only.
 - Drag empty space in the header bar to move the window. Double-clicking empty space follows your macOS **Double-click a window's title bar to** setting (**Fill**, **Zoom**, **Minimize**, or **Do Nothing**).
-- Entering fullscreen in **Receive** mode (`F11` or the fullscreen button) switches to the auto-hiding floating bottom bar (with **Receive** / **Cast**, **Side Panel**, **Copy Frame**, **Exit Fullscreen**, and **Close**) and slide-out side panel. Moving the pointer to the top edge of the screen reveals the standard macOS title and menu bar. Switching to **Cast** from fullscreen automatically exits fullscreen and returns to the framed header bar.
+- Entering fullscreen in **Receive** mode (`F11` or the fullscreen button) switches to the auto-hiding floating bottom bar (with **Cast** / **Receive**, **Side Panel**, **Copy Frame**, **Exit Fullscreen**, and **Close**) and slide-out side panel. Moving the pointer to the top edge of the screen reveals the standard macOS title and menu bar. Switching to **Cast** from fullscreen automatically exits fullscreen and returns to the framed header bar.
 
 ### Android
 
 Softscreen always runs fullscreen with the Android status and navigation bars hidden:
 
-- Tap anywhere on the screen in **Receive** mode to reveal the floating bottom bar. The bar keeps **Receive** / **Cast** in the same position in both modes, keeps the **Side Panel** button in both modes, and shows **Copy Frame** in **Receive** mode only.
+- Tap anywhere on the screen in **Receive** mode to reveal the floating bottom bar. The bar keeps **Cast** / **Receive** in the same position in both modes, keeps the **Side Panel** button in both modes, and shows **Copy Frame** in **Receive** mode only.
 - In **Receive** mode, the side panel holds all receiver controls (**Receiver**, **Scale**, **Orientation**, **Audio**, **Playback**, and **Options**); in **Cast** mode, it holds **Options** (**Show Stats** and **Keep Screen Awake**). Close the panel with its bar button, **Back**, or by tapping outside the panel and bar.
 - The bottom bar hides automatically after 2 seconds of inactivity in **Receive** mode (unless the side panel, a menu, or a confirmation dialog is open), and stays visible in **Cast** mode.
-- Pressing **Back** dismisses a confirmation dialog or closes the side panel first. When nothing is open: in idle **Cast** mode it returns to **Receive**; during an active outgoing cast it moves Softscreen to the background so sharing continues; in **Receive** mode it exits Softscreen.
+- Pressing **Back** closes a confirmation dialog or the side panel first. During an active outgoing cast, it moves Softscreen to the background so sharing continues. Otherwise, it exits Softscreen without changing the selected mode.
 
 ## Scaling, Zoom, and Pan
 
@@ -248,13 +248,13 @@ Choose a **Playback** mode under **Options** in the header bar (or under **Playb
 
 ## Keeping the Screen Awake
 
-**Keep Screen Awake** is turned on by default under **Options** in both **Receive** and **Cast** modes (the gear icon in the header bar, or in the side panel in Immersive/fullscreen **Receive** mode and on Android). While enabled, Softscreen prevents your display from dimming or sleeping while the app is running (on Android, while Softscreen is in the foreground).
+**Keep Screen Awake** is turned on by default under **Options** in both **Cast** and **Receive** modes (the gear icon in the header bar, or in the side panel in Immersive/fullscreen **Receive** mode and on Android). While enabled, Softscreen prevents your display from dimming or sleeping while the app is running (on Android, while Softscreen is in the foreground).
 
 Turn off **Keep Screen Awake** under **Options** to allow normal screen blanking and display sleep.
 
 ## Performance Stats Overlay
 
-**Show Stats** uses a single saved preference across **Receive** and **Cast** modes in the Softscreen app: toggle it under **Options** in either mode (the gear icon in the header bar, or in the side panel in Immersive/fullscreen **Receive** mode and on Android).
+**Show Stats** uses a single saved preference across **Cast** and **Receive** modes in the Softscreen app: toggle it under **Options** in either mode (the gear icon in the header bar, or in the side panel in Immersive/fullscreen **Receive** mode and on Android).
 
 ### Receiver Overlay
 
@@ -316,12 +316,13 @@ Remove the line and relaunch to use your system's default device name again.
 | Key | Default | Description |
 | --- | --- | --- |
 | `receiver_name` | *(omitted)* | Custom receiver display name (defaults to the system device name) |
+| `role` | `"cast"` | Last used mode, either `"cast"` or `"receive"` |
 | `orientation` | `rotation = "0"`, flips `false` | Saved `[orientation]` table (`rotation`: `"0"`, `"90"`, `"180"`, or `"270"`; `flip_horizontal` and `flip_vertical` booleans) |
 | `scale` | `"fit"` | Scaling mode: `"fit"`, `"fill"`, `"stretch"`, `"integer"`, or `"native"` (`1:1`) |
 | `layout` | `"framed"` | Window layout in **Receive** mode on Linux and Windows: `"framed"` or `"immersive"` (switches to `"framed"` when entering **Cast**) |
 | `playback` | `"balanced"` | Playback mode: `"fast"`, `"balanced"`, or `"smooth"` |
 | `window_size` | *(omitted)* | Saved `[width, height]` in logical pixels (recorded on exit when not maximized or fullscreen) |
-| `stats` | `false` | Show live statistics (**Show Stats**, shared across **Receive** and **Cast**) |
+| `stats` | `false` | Show live statistics (**Show Stats**, shared across **Cast** and **Receive**) |
 | `muted` | `false` | Mute playback audio on the receiver |
 | `volume` | `1.0` | Receiver playback volume from `0.0` to `1.0` |
 | `breakdown` | `false` | Expand the **Prepare** and **Render** breakdown under **Local Playback** in the stats overlay |
