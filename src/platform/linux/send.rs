@@ -68,6 +68,7 @@ pub(crate) fn sync_cast_capture(capture: &Capture) -> Result<(), Error> {
         .iterate_sources()
         .next()?
         .ok_or("Missing portal source")?;
+    let setup = gst::SystemClock::obtain().time();
     for source in [&screen, audio] {
         // GstBaseSrc shifts each live stream to its first buffer's arrival.
         // Keep PipeWire's monotonic timestamps and use one pipeline origin.
@@ -76,26 +77,29 @@ pub(crate) fn sync_cast_capture(capture: &Capture) -> Result<(), Error> {
             .unwrap_or_else(|| gst::Structure::new_empty("properties"));
         properties.set("stream.is-live", "false");
         source.set_property("stream-properties", properties);
-        use_pipeline_time(source)?;
+        use_pipeline_time(source, setup)?;
     }
     Ok(())
 }
 
-fn use_pipeline_time(source: &gst::Element) -> Result<(), Error> {
+fn use_pipeline_time(source: &gst::Element, setup: gst::ClockTime) -> Result<(), Error> {
     let pad = source
         .static_pad("src")
         .ok_or("Missing PipeWire source pad")?;
-    pad.add_probe(gst::PadProbeType::BUFFER, |pad, info| {
+    pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
         let source = pad.parent_element().unwrap();
         // PipeWire can deliver a buffer before the pipeline starts its clock.
         let Some(base) = source.base_time().filter(|t| *t != gst::ClockTime::ZERO) else {
             return gst::PadProbeReturn::Drop;
         };
         let buffer = info.buffer_mut().unwrap();
-        let pts = buffer
-            .pts()
-            .and_then(|pts| pts.checked_sub(base))
-            .or_else(|| source.current_running_time());
+        // A queued sample from before playback would push later timestamps
+        // backwards. Timestamps older than source setup use a different origin.
+        let pts = match buffer.pts() {
+            Some(t) if t >= base => Some(t - base),
+            Some(t) if t >= setup => return gst::PadProbeReturn::Drop,
+            _ => source.current_running_time(),
+        };
         let buffer = buffer.make_mut();
         buffer.set_pts(pts);
         buffer.set_dts(pts);
@@ -189,7 +193,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cast_uses_capture_time_even_if_the_first_buffer_arrives_late() -> Result<(), Error> {
+    fn cast_skips_queued_buffers_and_keeps_capture_time() -> Result<(), Error> {
         gst::init()?;
         let pipeline = gst::Pipeline::new();
         let src = gstreamer_app::AppSrc::builder()
@@ -200,14 +204,17 @@ mod tests {
             .sync(false)
             .async_(false)
             .build();
-        use_pipeline_time(src.upcast_ref())?;
+        let base = gst::SystemClock::obtain().time() - gst::ClockTime::SECOND;
+        use_pipeline_time(src.upcast_ref(), base - gst::ClockTime::MSECOND)?;
         pipeline.add_many([src.upcast_ref::<gst::Element>(), sink.upcast_ref()])?;
         src.link(&sink)?;
         pipeline.set_start_time(gst::ClockTime::NONE);
-        let base = gst::SystemClock::obtain().time() - gst::ClockTime::SECOND;
         pipeline.set_base_time(base);
         pipeline.set_state(gst::State::Playing)?;
-        for ms in [100, 120, 640] {
+        let mut queued = gst::Buffer::new();
+        queued.make_mut().set_pts(base - gst::ClockTime::MSECOND);
+        src.push_buffer(queued)?;
+        for ms in [0, 20, 640] {
             let time = gst::ClockTime::from_mseconds(ms);
             let mut buffer = gst::Buffer::new();
             buffer.make_mut().set_pts(base + time);
