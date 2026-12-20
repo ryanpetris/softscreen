@@ -59,6 +59,51 @@ fn monitor_audio(sink: &str) -> Result<gst::Element, Error> {
     )
 }
 
+pub(crate) fn sync_cast_capture(capture: &Capture) -> Result<(), Error> {
+    let (Some(video), Some(audio)) = (capture.video.downcast_ref::<gst::Bin>(), &capture.audio)
+    else {
+        return Ok(());
+    };
+    let screen = video
+        .iterate_sources()
+        .next()?
+        .ok_or("Missing portal source")?;
+    for source in [&screen, audio] {
+        // GstBaseSrc shifts each live stream to its first buffer's arrival.
+        // Keep PipeWire's monotonic timestamps and use one pipeline origin.
+        let mut properties = source
+            .property::<Option<gst::Structure>>("stream-properties")
+            .unwrap_or_else(|| gst::Structure::new_empty("properties"));
+        properties.set("stream.is-live", "false");
+        source.set_property("stream-properties", properties);
+        use_pipeline_time(source)?;
+    }
+    Ok(())
+}
+
+fn use_pipeline_time(source: &gst::Element) -> Result<(), Error> {
+    let pad = source
+        .static_pad("src")
+        .ok_or("Missing PipeWire source pad")?;
+    pad.add_probe(gst::PadProbeType::BUFFER, |pad, info| {
+        let source = pad.parent_element().unwrap();
+        // PipeWire can deliver a buffer before the pipeline starts its clock.
+        let Some(base) = source.base_time().filter(|t| *t != gst::ClockTime::ZERO) else {
+            return gst::PadProbeReturn::Drop;
+        };
+        let buffer = info.buffer_mut().unwrap();
+        let pts = buffer
+            .pts()
+            .and_then(|pts| pts.checked_sub(base))
+            .or_else(|| source.current_running_time());
+        let buffer = buffer.make_mut();
+        buffer.set_pts(pts);
+        buffer.set_dts(pts);
+        gst::PadProbeReturn::Ok
+    });
+    Ok(())
+}
+
 pub(crate) fn check_media() -> Result<(), Error> {
     for source in [
         monitor_audio("softscreen-check")?,
@@ -142,6 +187,39 @@ pub(crate) async fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cast_uses_capture_time_even_if_the_first_buffer_arrives_late() -> Result<(), Error> {
+        gst::init()?;
+        let pipeline = gst::Pipeline::new();
+        let src = gstreamer_app::AppSrc::builder()
+            .format(gst::Format::Time)
+            .is_live(true)
+            .build();
+        let sink = gstreamer_app::AppSink::builder()
+            .sync(false)
+            .async_(false)
+            .build();
+        use_pipeline_time(src.upcast_ref())?;
+        pipeline.add_many([src.upcast_ref::<gst::Element>(), sink.upcast_ref()])?;
+        src.link(&sink)?;
+        pipeline.set_start_time(gst::ClockTime::NONE);
+        let base = gst::SystemClock::obtain().time() - gst::ClockTime::SECOND;
+        pipeline.set_base_time(base);
+        pipeline.set_state(gst::State::Playing)?;
+        for ms in [100, 120, 640] {
+            let time = gst::ClockTime::from_mseconds(ms);
+            let mut buffer = gst::Buffer::new();
+            buffer.make_mut().set_pts(base + time);
+            src.push_buffer(buffer)?;
+            let sample = sink.try_pull_sample(gst::ClockTime::SECOND).unwrap();
+            let output = sample.buffer().unwrap();
+            assert_eq!(output.pts(), Some(time));
+            assert_eq!(output.dts(), Some(time));
+        }
+        pipeline.set_state(gst::State::Null)?;
+        Ok(())
+    }
 
     #[test]
     fn a_missing_portal_allows_fallback_and_refused_permission_ends_capture() {

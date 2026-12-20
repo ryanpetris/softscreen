@@ -256,6 +256,8 @@ pub(super) async fn cast(
     mut stop: oneshot::Receiver<()>,
     status: impl Fn(Status),
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    crate::platform::send::sync_cast_capture(&capture)?;
     let Capture {
         video,
         audio,
