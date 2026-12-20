@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use futures_util::{StreamExt, stream};
@@ -210,6 +211,30 @@ async fn handle_feedback(
     Ok(true)
 }
 
+fn limit_video_rate(video: &gst::Element, fps: i32) -> Result<()> {
+    // Keep capture timestamps for lip sync. After an idle screen, restart the
+    // cadence at the next frame so missed intervals can't cause a burst.
+    let period = gst::ClockTime::SECOND / fps as u64;
+    let next = Mutex::new(None);
+    let pad = video.static_pad("src").ok_or("Missing raw video pad")?;
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_, probe| {
+        let Some(pts) = probe.buffer().and_then(|b| b.pts()) else {
+            return gst::PadProbeReturn::Ok;
+        };
+        let mut next = next.lock().unwrap();
+        let due = next.unwrap_or(pts);
+        // Allow capture jitter halfway between the preceding refresh and the
+        // expected frame when the display runs at twice the Cast rate.
+        if pts + period / 4 < due {
+            return gst::PadProbeReturn::Drop;
+        }
+        let start = if pts >= due + period { pts } else { due };
+        *next = Some(start + period);
+        gst::PadProbeReturn::Ok
+    });
+    Ok(())
+}
+
 pub(super) async fn stream(
     mut local: SocketAddr,
     mut peer: SocketAddr,
@@ -233,9 +258,9 @@ pub(super) async fn stream(
         sinks.push(pipeline.add(audio, &codec)?);
     }
     let mut bitrate = profile.high;
-    let fps = profile.fps;
+    limit_video_rate(&video, profile.fps)?;
     let codec = format!(
-        "videorate max-rate={fps} ! videoscale ! videoconvert ! \
+        "videoscale ! videoconvert ! \
          video/x-raw,format=I420,width=1280,height=720,pixel-aspect-ratio=1/1,colorimetry=bt601 ! \
          vp8enc name=video_encoder deadline=1 cpu-used=8 threads=4 keyframe-max-dist=60 target-bitrate={bitrate}"
     );
@@ -367,6 +392,67 @@ mod tests {
             assert_eq!(report.ssrc(), track.sender);
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn video_keeps_audio_time_across_a_capture_gap() -> Result<()> {
+        gst::init()?;
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let peer = socket.local_addr()?;
+        let profile = Profile {
+            port: peer.port(),
+            fps: 25,
+            low: 300_000,
+            high: VIDEO_BITRATE,
+        };
+        let source = |caps: &str, size, times: &[u64]| -> Result<gst::Element> {
+            let src = gstreamer_app::AppSrc::builder()
+                .format(gst::Format::Time)
+                .is_live(true)
+                .caps(&caps.parse::<gst::Caps>()?)
+                .build();
+            for &ms in times {
+                let mut buffer = gst::Buffer::from_mut_slice(vec![0u8; size]);
+                buffer.make_mut().set_pts(gst::ClockTime::from_mseconds(ms));
+                src.push_buffer(buffer)?;
+            }
+            Ok(src.upcast())
+        };
+        let video = source(
+            "video/x-raw,format=BGRx,width=320,height=180,framerate=0/1,max-framerate=60/1",
+            320 * 180 * 4,
+            &[100, 120, 140, 640, 660, 679, 700, 720],
+        )?;
+        let audio = source(
+            "audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2",
+            960 * 4,
+            &[640, 660, 680],
+        )?;
+        let tracks = vec![Track::audio()?, Track::video()?];
+        let receive = async {
+            let mut buf = [0; 1500];
+            let mut audio = None;
+            let mut video = Vec::new();
+            while audio.is_none() || video.len() < 5 {
+                let n = socket.recv(&mut buf).await?;
+                if buf[1] == 200 {
+                    continue;
+                }
+                let packet = RtpPacket::parse(&buf[..n])?;
+                if packet.payload_type() == 127 {
+                    audio.get_or_insert(packet.timestamp());
+                } else if packet.marker_bit() {
+                    video.push(packet.timestamp());
+                }
+            }
+            assert_eq!(video, [100, 140, 640, 679, 720].map(|ms| ms * 90));
+            assert_eq!(audio, Some(640 * 48));
+            Ok(())
+        };
+        tokio::select! {
+            result = stream(peer, peer, profile, tracks, video, Some(audio), |_| {}) => result,
+            result = tokio::time::timeout(Duration::from_secs(5), receive) => result?,
+        }
     }
 
     #[tokio::test]

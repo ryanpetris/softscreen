@@ -25,7 +25,7 @@ Containerized Linux package builds run this step automatically. See [web/README.
 
 ## TV Streaming Plugins
 
-Google Cast uses VP8 and Opus. DLNA video requires `mpegtsmux`, `h264parse`, and either `openh264enc` or `x264enc`. DLNA audio requires `aacparse` and either `fdkaacenc` or `voaacenc`. Both TV backends use `videorate`.
+Google Cast uses VP8 and Opus. DLNA video requires `videorate`, `mpegtsmux`, `h264parse`, and either `openh264enc` or `x264enc`. DLNA audio requires `aacparse` and either `fdkaacenc` or `voaacenc`.
 
 ## Linux
 
