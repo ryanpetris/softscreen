@@ -33,8 +33,9 @@
 
 Most screen-sharing tools route through remote servers, require accounts, or bundle heavy remote-desktop suites. Softscreen is built for one thing: **fast, private screen sharing directly over your local network**.
 
-- **Direct and private**: Signaling uses HTTPS over your local Wi-Fi or Ethernet, and media streams directly peer-to-peer over encrypted WebRTC—nothing leaves your network.
+- **Direct and private**: Between Softscreen peers, signaling uses HTTPS over your local Wi-Fi or Ethernet, and media travels directly over encrypted WebRTC.
 - **Cross-platform, plus browser casting**: Run Softscreen in **Receive** or **Cast** mode on Linux, Windows, macOS (Apple Silicon), and Android, or cast directly from desktop Chrome or Brave with no app install on the sending computer.
+- Native Linux, Windows, macOS, and Android senders include [Google Cast and DLNA streaming](docs/usage.md#casting-to-a-tv). DLNA streams may be unencrypted.
 - **PIN-protected by default**: Receivers display a six-digit PIN so only senders you approve can connect, or turn PIN protection off for instant sharing on a trusted network.
 - **Tuned playback modes**: Switch live between **Fast** (lowest latency for interactive use and games), **Balanced** (synced audio and video), and **Smooth** (extra audio buffering for movies), with optional playback audio.
 - **Wireless extended display**: Add a temporary virtual display on supported Linux Wayland desktops and macOS so you can drag windows onto another screen.

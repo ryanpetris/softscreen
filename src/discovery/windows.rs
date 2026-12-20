@@ -19,7 +19,7 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::core::{PCWSTR, PWSTR, s, w};
 
-use super::{MAX_PEERS, NearbyReceiver, PIN_KEY, SERVICE_TYPE, safe_name};
+use super::{MAX_PEERS, NearbyReceiver, SERVICE_TYPES, Service};
 
 type DnsCall<T, S> = unsafe extern "system" fn(*const T, *mut DNS_SERVICE_CANCEL) -> S;
 type CancelCall<S> = unsafe extern "system" fn(*const DNS_SERVICE_CANCEL) -> S;
@@ -149,13 +149,16 @@ const REFRESH: Duration = Duration::from_secs(10);
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct PeerKey {
+    kind: &'static str,
     interface: u32,
     name: String,
 }
 
+type BrowseKey = (u32, &'static str);
+
 #[derive(Clone)]
 enum QueryTarget {
-    Browse(u32),
+    Browse(BrowseKey),
     Resolve(PeerKey),
 }
 
@@ -165,7 +168,7 @@ struct Record {
 }
 
 enum Event {
-    Browse(u32, usize, Vec<Record>),
+    Browse(BrowseKey, usize, Vec<Record>),
     Resolved(PeerKey, usize, Vec<NearbyReceiver>),
 }
 
@@ -204,11 +207,11 @@ impl Query {
 
     fn browse(
         api: &DnsApi,
-        service: &str,
-        interface: u32,
+        (interface, kind): BrowseKey,
         events: &mpsc::Sender<Event>,
     ) -> Option<Self> {
-        let mut query = Self::new(service, QueryTarget::Browse(interface), events);
+        let service = format!("{kind}.local");
+        let mut query = Self::new(&service, QueryTarget::Browse((interface, kind)), events);
         let request = DNS_SERVICE_BROWSE_REQUEST {
             Version: DNS_QUERY_REQUEST_VERSION1.0,
             InterfaceIndex: interface,
@@ -268,11 +271,11 @@ unsafe extern "system" fn browsed(
     records: *const DNS_RECORDW,
 ) {
     if status == ERROR_SUCCESS.0
-        && let Some((QueryTarget::Browse(interface), events)) = query_target(context)
+        && let Some((QueryTarget::Browse(key), events)) = query_target(context)
     {
-        let results = unsafe { browse_records(records) };
+        let results = unsafe { browse_records(records, key.1) };
         if !results.is_empty() {
-            let _ = events.try_send(Event::Browse(interface, context.addr(), results));
+            let _ = events.try_send(Event::Browse(key, context.addr(), results));
         }
     }
     if !records.is_null() {
@@ -281,8 +284,8 @@ unsafe extern "system" fn browsed(
 }
 
 // SAFETY: DNSAPI owns the linked list and the strings in its records.
-unsafe fn browse_records(mut record: *const DNS_RECORDW) -> Vec<Record> {
-    let service = format!("{SERVICE_TYPE}.local");
+unsafe fn browse_records(mut record: *const DNS_RECORDW, kind: &str) -> Vec<Record> {
+    let service = format!("{kind}.local");
     let mut results = Vec::new();
     // Each node is allocated for its payload. Read the fields without
     // taking a reference to the full union.
@@ -309,18 +312,18 @@ unsafe fn browse_records(mut record: *const DNS_RECORDW) -> Vec<Record> {
 }
 
 // SAFETY: The DNSAPI instance owns the property arrays and NUL-terminated strings.
-unsafe fn pin_hint(instance: &DNS_SERVICE_INSTANCE) -> bool {
+unsafe fn property(instance: &DNS_SERVICE_INSTANCE, name: &str) -> Option<String> {
     if instance.keys.is_null() || instance.values.is_null() || instance.dwPropertyCount > 256 {
-        return false;
+        return None;
     }
     // DNS-SD keys compare case-insensitively and the first occurrence wins.
     for index in 0..instance.dwPropertyCount as usize {
         let key = unsafe { read_wide(*instance.keys.add(index), 255) };
-        if key.is_some_and(|key| key.eq_ignore_ascii_case(PIN_KEY)) {
-            return unsafe { read_wide(*instance.values.add(index), 1) }.as_deref() == Some("1");
+        if key.is_some_and(|key| key.eq_ignore_ascii_case(name)) {
+            return unsafe { read_wide(*instance.values.add(index), 255) };
         }
     }
-    false
+    None
 }
 
 // SAFETY: The DNSAPI instance owns any non-null address pointers.
@@ -348,7 +351,7 @@ unsafe extern "system" fn resolved(
     let Some((QueryTarget::Resolve(key), events)) = query_target(context) else {
         return;
     };
-    let service = format!("{SERVICE_TYPE}.local");
+    let service = format!("{}.local", key.kind);
     let mut receivers = Vec::new();
     if status == ERROR_SUCCESS.0
         && let Some(instance) = unsafe { result.as_ref() }
@@ -358,16 +361,14 @@ unsafe extern "system" fn resolved(
             .trim_end_matches('.')
             .eq_ignore_ascii_case(&key.name)
         && let Some(label) = instance_label(&query_name, &service)
+        && let Some(info) =
+            Service::from_txt(key.kind, label, |name| unsafe { property(instance, name) })
     {
-        let name = safe_name(label);
-        let require_pin = unsafe { pin_hint(instance) };
-        receivers.extend(unsafe { endpoints(instance) }.into_iter().map(|address| {
-            NearbyReceiver {
-                name: name.clone(),
-                address,
-                require_pin,
-            }
-        }));
+        receivers.extend(
+            unsafe { endpoints(instance) }
+                .into_iter()
+                .map(|address| info.at(address)),
+        );
     }
     let _ = events.try_send(Event::Resolved(key, context.addr(), receivers));
 }
@@ -381,21 +382,21 @@ struct Peer {
 }
 
 async fn browse_link(api: &'static DnsApi, updates: &watch::Sender<Vec<NearbyReceiver>>) {
-    let service = format!("{SERVICE_TYPE}.local");
     let (send, mut events) = mpsc::channel(256);
-    let mut queries = HashMap::<u32, Query>::new();
+    let mut queries = HashMap::<BrowseKey, Query>::new();
     let mut peers = HashMap::<PeerKey, Peer>::new();
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             Some(event) = events.recv() => match event {
-                Event::Browse(interface, cookie, records) => {
-                    if !queries.get(&interface).is_some_and(|query| query.cookie == cookie) {
+                Event::Browse(source @ (interface, kind), cookie, records) => {
+                    if !queries.get(&source).is_some_and(|query| query.cookie == cookie) {
                         continue;
                     }
                     for record in records {
                         let key = PeerKey {
+                            kind,
                             interface,
                             name: record.query_name.trim_end_matches('.').to_ascii_lowercase(),
                         };
@@ -432,11 +433,11 @@ async fn browse_link(api: &'static DnsApi, updates: &watch::Sender<Vec<NearbyRec
             },
             _ = timer.tick() => {
                 if let Ok(indices) = interface_indices() {
-                    queries.retain(|index, _| indices.contains(index));
+                    queries.retain(|(index, _), _| indices.contains(index));
                     peers.retain(|key, _| indices.contains(&key.interface));
-                    for index in indices {
-                        if let std::collections::hash_map::Entry::Vacant(entry) = queries.entry(index)
-                            && let Some(query) = Query::browse(api, &service, index, &send)
+                    for key in indices.into_iter().flat_map(|index| SERVICE_TYPES.map(|kind| (index, kind))) {
+                        if let std::collections::hash_map::Entry::Vacant(entry) = queries.entry(key)
+                            && let Some(query) = Query::browse(api, key, &send)
                         {
                             entry.insert(query);
                         }
@@ -517,6 +518,7 @@ pub(crate) async fn browse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::discovery::{PIN_KEY, SERVICE_TYPE};
     use windows::Win32::Foundation::ERROR_CANCELLED;
     use windows::Win32::NetworkManagement::Dns::{DNS_RECORDW_1, IP6_ADDRESS};
 
@@ -535,13 +537,13 @@ mod tests {
             },
             ..Default::default()
         };
-        let records = unsafe { browse_records(&record) };
+        let records = unsafe { browse_records(&record, SERVICE_TYPE) };
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].query_name, "Room._SOFTSCREEN._tcp.local.");
         assert_eq!(records[0].ttl, 0);
 
         record.wDataLength = 0;
-        assert!(unsafe { browse_records(&record) }.is_empty());
+        assert!(unsafe { browse_records(&record, SERVICE_TYPE) }.is_empty());
     }
 
     #[test]
@@ -565,7 +567,10 @@ mod tests {
             wPort: 8443,
             ..Default::default()
         };
-        assert!(unsafe { pin_hint(&instance) });
+        assert_eq!(
+            unsafe { property(&instance, PIN_KEY) }.as_deref(),
+            Some("1")
+        );
         assert_eq!(
             unsafe { endpoints(&instance) },
             ["192.0.2.5:8443".parse::<SocketAddr>().unwrap()]
@@ -575,7 +580,7 @@ mod tests {
             values: invalid.as_mut_ptr(),
             ..instance
         };
-        assert!(!unsafe { pin_hint(&instance) });
+        assert_eq!(unsafe { property(&instance, PIN_KEY) }, None);
         ipv6 = IP6_ADDRESS {
             IP6Byte: "2001:db8::5".parse::<Ipv6Addr>().unwrap().octets(),
         };
@@ -597,6 +602,7 @@ mod tests {
 
         let (send, mut receive) = mpsc::channel(1);
         let key = PeerKey {
+            kind: SERVICE_TYPE,
             name: "room._softscreen._tcp.local".into(),
             interface: 1,
         };

@@ -48,7 +48,7 @@ public final class ProjectionService extends Service {
     static final int STATS = 7;
     private static boolean media;
 
-    private native String startSender(long id, String admission, int socket, boolean audio);
+    private native String startSender(long id, String destination, int socket, boolean audio);
     private static native void stopSender(long id);
     private static native void senderDecision(long id, int kind, String text);
     private static native void videoFrame(long id, ByteBuffer rgba, int width, int height, int stride);
@@ -259,7 +259,8 @@ public final class ProjectionService extends Service {
             return START_NOT_STICKY;
         }
 
-        ParcelFileDescriptor socket = takeSocket(request);
+        boolean tv = intent.hasExtra("tv");
+        ParcelFileDescriptor socket = tv ? null : takeSocket(request);
         if (id != 0) {
             closeSocket(socket);
             publish(caller, request, "Another cast is already running", true, true);
@@ -280,7 +281,11 @@ public final class ProjectionService extends Service {
                 end("Screen sharing service closed", true);
                 return START_NOT_STICKY;
             }
-            if (held == null) throw new IllegalStateException("Missing cast admission socket");
+            if (!tv && held == null) throw new IllegalStateException("Missing cast admission socket");
+            String key = tv ? "tv" : "admission";
+            String destination = intent.getStringExtra(key);
+            intent.removeExtra(key);
+            if (destination == null) throw new IllegalStateException("Missing cast destination");
             publish(observer, id, status, false, false);
             loadMedia();
             Intent consent = intent.getParcelableExtra("consent");
@@ -298,10 +303,7 @@ public final class ProjectionService extends Service {
             };
             projection.registerCallback(callback, new Handler(Looper.getMainLooper()));
             if (intent.getBooleanExtra("audio", false)) playback = PlaybackCapture.start(id, projection, () -> report(request, "Playback capture stopped", true, true));
-            String admission = intent.getStringExtra("admission");
-            intent.removeExtra("admission");
-            if (admission == null) throw new IllegalStateException("Missing cast admission");
-            String error = startSender(id, admission, held.detachFd(), playback != null);
+            String error = startSender(id, destination, tv ? -1 : held.detachFd(), playback != null);
             if (error != null) throw new IllegalStateException(error);
             DisplayMetrics metrics = displayMetrics();
             frames = new VideoFrames(id);

@@ -145,7 +145,8 @@ def check_android(archive, names):
     report = subprocess.check_output([readelf, "--dyn-syms", "--elf-output-style=JSON", "-"],
                                      input=runtime)
     expected = set("coreelements app webrtc nice dtls srtp rtpmanager rtp vpx opus "
-                   "audioconvert audioresample videoconvertscale".split())
+                   "audioconvert audioresample videoconvertscale videorate "
+                   "openh264 videoparsersbad voaacenc audioparsers mpegtsmux".split())
     registered = set()
     for entry in json.loads(report)[0]["DynamicSymbols"]:
         symbol = entry["Symbol"]
@@ -189,6 +190,9 @@ def check_zip(path, version):
                 raise ValueError("Incorrect macOS bundle executable or version")
             if info["LSMinimumSystemVersion"] != "13.0" or not info.get("NSScreenCaptureUsageDescription"):
                 raise ValueError("Incorrect macOS deployment target or missing screen capture purpose")
+            services = {"_softscreen._tcp", "_googlecast._tcp", "_airplay._tcp"}
+            if not services <= set(info["NSBonjourServices"]):
+                raise ValueError("Missing Bonjour service for receiver discovery")
             with archive.open(binary) as stream:
                 header = stream.read(16)
             mh_execute = b"\x02\x00\x00\x00"

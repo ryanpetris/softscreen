@@ -18,6 +18,7 @@ import android.os.ext.SdkExtensions;
 import android.util.Log;
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -43,9 +44,7 @@ final class NearbyDiscovery {
     private WifiManager.MulticastLock multicast;
     private WifiManager.MulticastLock publisherMulticast;
     private BrowseRequest wantedBrowse;
-    private Browser browser;
-    private Runnable browseRetry;
-    private long browseRetryDelay = BROWSE_RETRY_MIN_MS;
+    private final Map<String, Browser> browsers = new LinkedHashMap<>();
     private Resolver resolving;
     private long nextService;
 
@@ -53,8 +52,8 @@ final class NearbyDiscovery {
         this.context = context;
     }
 
-    private static native void resolved(long browser, long service, String name,
-        String[] addresses, int port, boolean requirePin);
+    private static native void resolved(long browser, long service, String type, String name,
+        String[] addresses, int port, String pin, String capabilities, String friendlyName, String features);
     private static native void lost(long browser, long service);
 
     void setForeground(boolean foreground) {
@@ -118,38 +117,34 @@ final class NearbyDiscovery {
             stopBrowsing();
             return;
         }
-        if (wantedBrowse == null || browser != null || browseRetry != null) return;
+        if (wantedBrowse == null || !browsers.isEmpty()) return;
+        for (String type : wantedBrowse.type.split(",")) {
+            startBrowser(type, BROWSE_RETRY_MIN_MS);
+        }
+        syncMulticast();
+    }
 
+    private void startBrowser(String type, long retryDelay) {
+        Browser browser = new Browser(wantedBrowse, type, retryDelay);
+        browsers.put(type, browser);
         try {
             if (nsd == null) nsd = context.getSystemService(NsdManager.class);
             if (nsd == null) {
-                scheduleBrowseRetry();
+                browser.scheduleRetry();
                 return;
             }
-            browser = new Browser(wantedBrowse);
-            syncMulticast();
-            nsd.discoverServices(wantedBrowse.type, DNS_SD, browser);
+            nsd.discoverServices(type, DNS_SD, browser);
         } catch (RuntimeException e) {
             Log.w(TAG, "Cannot start browsing", e);
-            if (browser != null) browseStopped(browser);
-            scheduleBrowseRetry();
+            browser.scheduleRetry();
         }
-    }
-
-    private void scheduleBrowseRetry() {
-        browseRetry = () -> {
-            browseRetry = null;
-            syncBrowsing();
-        };
-        main.postDelayed(browseRetry, browseRetryDelay);
-        browseRetryDelay = Math.min(2 * browseRetryDelay, BROWSE_RETRY_MAX_MS);
     }
 
     private void syncMulticast() {
         if (Build.VERSION.SDK_INT >= 34 || (Build.VERSION.SDK_INT >= 33
                 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.TIRAMISU) >= 7)) return;
 
-        if (foreground && browser != null) {
+        if (foreground && !browsers.isEmpty()) {
             if (multicast == null) multicast = acquireMulticast();
         } else {
             releaseMulticast(multicast);
@@ -186,30 +181,17 @@ final class NearbyDiscovery {
     }
 
     private void stopBrowsing() {
-        if (browseRetry != null) {
-            main.removeCallbacks(browseRetry);
-            browseRetry = null;
+        for (Browser browser : browsers.values()) {
+            main.removeCallbacks(browser.retry);
+            if (browser.retrying) continue;
+            browser.clear();
+            try {
+                nsd.stopServiceDiscovery(browser);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Cannot stop browsing", e);
+            }
         }
-        browseRetryDelay = BROWSE_RETRY_MIN_MS;
-        Browser old = browser;
-        if (old == null) return;
-        browseStopped(old);
-        try {
-            nsd.stopServiceDiscovery(old);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Cannot stop browsing", e);
-        }
-    }
-
-    private void browseStopped(Browser old) {
-        if (browser != old) return;
-        browser = null;
-        lost(old.id, 0);
-        main.removeCallbacks(old.refresh);
-        if (Build.VERSION.SDK_INT >= 34) {
-            for (Service service : old.services.values()) service.watch.stop();
-        }
-        old.services.clear();
+        browsers.clear();
         syncMulticast();
     }
 
@@ -257,15 +239,42 @@ final class NearbyDiscovery {
         final Map<ServiceKey, Service> services = new LinkedHashMap<>();
         final Runnable refresh = this::refreshLegacy;
 
-        Browser(BrowseRequest request) {
+        final String type;
+        final Runnable retry;
+        long retryDelay;
+        boolean retrying;
+
+        Browser(BrowseRequest request, String type, long retryDelay) {
+            this.type = type;
+            this.retryDelay = retryDelay;
+            retry = () -> startBrowser(type, Math.min(2 * this.retryDelay, BROWSE_RETRY_MAX_MS));
             id = request.id;
             pinKey = request.pinKey;
             maxPeers = request.maxPeers;
             maxAddresses = request.maxAddresses;
         }
 
+        boolean current() {
+            return !retrying && browsers.get(type) == this;
+        }
+
+        void clear() {
+            main.removeCallbacks(refresh);
+            for (Service service : services.values()) {
+                lost(id, service.id);
+                if (Build.VERSION.SDK_INT >= 34) service.watch.stop();
+            }
+            services.clear();
+        }
+
+        void scheduleRetry() {
+            retrying = true;
+            clear();
+            main.postDelayed(retry, retryDelay);
+        }
+
         private void refreshLegacy() {
-            if (browser != this) return;
+            if (!current()) return;
             for (Service service : services.values()) {
                 if (resolving == null || resolving.service != service) service.queried = false;
             }
@@ -275,8 +284,8 @@ final class NearbyDiscovery {
 
         @Override public void onDiscoveryStarted(String type) {
             main.post(() -> {
-                if (browser != this) return;
-                browseRetryDelay = BROWSE_RETRY_MIN_MS;
+                if (!current()) return;
+                retryDelay = BROWSE_RETRY_MIN_MS;
                 if (Build.VERSION.SDK_INT < 34) main.postDelayed(refresh, LEGACY_REFRESH_MS);
             });
         }
@@ -295,16 +304,15 @@ final class NearbyDiscovery {
 
         private void discoveryEnded(String failure) {
             main.post(() -> {
-                if (browser != this) return;
+                if (!current()) return;
                 if (failure != null) Log.w(TAG, failure);
-                browseStopped(this);
-                scheduleBrowseRetry();
+                scheduleRetry();
             });
         }
 
         @Override public void onServiceFound(NsdServiceInfo info) {
             main.post(() -> {
-                if (browser != this || services.size() >= maxPeers
+                if (!current() || services.size() >= maxPeers
                         || info.getServiceName() == null) return;
                 ServiceKey key = new ServiceKey(info);
                 if (services.containsKey(key)) return;
@@ -321,7 +329,7 @@ final class NearbyDiscovery {
 
         @Override public void onServiceLost(NsdServiceInfo info) {
             main.post(() -> {
-                if (browser != this || info.getServiceName() == null) return;
+                if (!current() || info.getServiceName() == null) return;
                 Service service = services.remove(new ServiceKey(info));
                 if (service == null) return;
                 lost(id, service.id);
@@ -345,7 +353,16 @@ final class NearbyDiscovery {
         }
 
         boolean current() {
-            return browser == owner && owner.services.get(key) == this;
+            return owner.current() && owner.services.get(key) == this;
+        }
+
+        private String property(NsdServiceInfo info, String key) {
+            for (Map.Entry<String, byte[]> entry : info.getAttributes().entrySet()) {
+                if (key.equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
+                    return new String(entry.getValue(), StandardCharsets.UTF_8);
+                }
+            }
+            return "";
         }
 
         @SuppressWarnings("deprecation")
@@ -360,9 +377,9 @@ final class NearbyDiscovery {
                 addresses.add(address);
                 if (addresses.size() == owner.maxAddresses) break;
             }
-            byte[] pin = info.getAttributes().get(owner.pinKey);
-            resolved(owner.id, id, key.name, addresses.toArray(new String[0]), info.getPort(),
-                pin != null && pin.length == 1 && pin[0] == '1');
+            resolved(owner.id, id, owner.type, key.name, addresses.toArray(new String[0]), info.getPort(),
+                property(info, owner.pinKey), property(info, "ca"), property(info, "fn"),
+                property(info, "features"));
         }
     }
 
@@ -432,8 +449,9 @@ final class NearbyDiscovery {
     // Older NSD releases allow one one-shot resolve at a time and cannot cancel it.
     @SuppressWarnings("deprecation")
     private void resolveNext() {
-        while (browser != null && resolving == null) {
-            Service pending = browser.services.values().stream().filter(service -> !service.queried)
+        while (resolving == null) {
+            Service pending = browsers.values().stream().flatMap(browser -> browser.services.values().stream())
+                .filter(service -> !service.queried)
                 .findFirst().orElse(null);
             if (pending == null) return;
             pending.queried = true;

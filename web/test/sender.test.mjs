@@ -4,27 +4,29 @@ import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import { Sender } from "../src/sender.ts";
 
+globalThis.__APP_VERSION__ = "0.0.0";
 const granted = { type: "granted", resume_key: "01".repeat(32) };
 const challenge = "ab".repeat(32);
 const connectHint = "Could not connect to the receiver. Try reloading the page.";
 const videoSdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n";
 const audioSdp = videoSdp + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
-const request = { type: "request", sdp: videoSdp };
+const request = { type: "request", media_version: 1, sdp: videoSdp };
 const invalidMessage = "The receiver sent an invalid message.";
 const reloadHint = "This page is incompatible with the receiver. Reload the page.";
 
 function policy(requirePin, fields) {
   return {
     type: "policy", version: 1, require_pin: requirePin,
-    receive_codecs: { video: ["vp8"], audio: ["opus"] }, challenge, ...fields,
+    app_version: "0.0.0", media: [{ version: 1, receive_codecs: { video: ["vp8"], audio: ["opus"] } }], challenge, ...fields,
   };
 }
 
-function mac(value, direction, sdp = "", version = 1, key = granted.resume_key) {
+function mac(value, direction, sdp = "", version = 1, key = granted.resume_key, mediaVersion = 1) {
   return createHmac("sha256", Buffer.from(key, "hex"))
     .update(Buffer.from([version >> 8, version & 0xff]))
     .update(value, "hex")
     .update(Buffer.from([direction]))
+    .update(Buffer.from(direction >= 2 ? [mediaVersion >> 8, mediaVersion & 0xff] : []))
     .update(sdp)
     .digest("hex");
 }
@@ -54,13 +56,20 @@ function harness(audio = false) {
     static OPEN = 1;
     readyState = 0;
     messages = [];
-    constructor(url) {
-      assert.equal(String(url), "wss://receiver.invalid:8443/session?v=1");
+    constructor(url, protocols) {
+      assert.deepEqual(protocols, ["softscreen.v1"]);
+      this.protocol = protocols[0];
+      assert.equal(String(url), "wss://receiver.invalid:8443/session");
       sockets.push(this);
     }
     send(data) {
       assert.equal(this.readyState, 1);
       const message = JSON.parse(data);
+      if (message.type === "hello") {
+        assert.equal(message.app_version, "0.0.0");
+        this.hello = message;
+        return;
+      }
       sent.push(message);
       this.messages.push(message);
       this.onSent?.(message);
@@ -98,6 +107,7 @@ function harness(audio = false) {
       assert.deepEqual(options, { direction: "sendonly", streams: [stream] });
       return { setCodecPreferences: codecs => this.transceivers.push([track.kind, codecs]) };
     }
+    getTransceivers() { return this.transceivers.map(() => ({ currentDirection: "sendonly" })); }
     async createOffer() { return { type: "offer", sdp: audio ? audioSdp : videoSdp }; }
     async setLocalDescription() {
       this.onicecandidate({ candidate: { candidate: "local ice", sdpMLineIndex: 0 } });
@@ -262,7 +272,7 @@ for (const requirePin of [false, true]) {
     sender.stop();
     assert.equal(states.at(-1).phase, "idle");
     assert.equal(fresh.readyState, 3);
-    assert.deepEqual(sent, [requirePin ? { type: "pair", pin: "012345" } : { type: "pair" }, { type: "request", sdp: audioSdp }]);
+    assert.deepEqual(sent, [requirePin ? { type: "pair", pin: "012345" } : { type: "pair" }, { type: "request", media_version: 1, sdp: audioSdp }]);
     assert.ok(tracks.every(track => track.readyState === "ended"));
   });
 }
@@ -314,7 +324,7 @@ test("an access change before the request discards the pending offer and keeps c
   fresh.message({ type: "paired", require_pin: true });
   assert.equal(states.at(-1).phase, "negotiating");
   await setImmediate();
-  assert.deepEqual(fresh.messages, [{ type: "pair", pin: "012345" }, { type: "request", sdp: audioSdp }]);
+  assert.deepEqual(fresh.messages, [{ type: "pair", pin: "012345" }, { type: "request", media_version: 1, sdp: audioSdp }]);
   sender.stop();
   assert.ok(tracks.every(track => track.readyState === "ended"));
 });
@@ -354,7 +364,7 @@ for (const audio of [false, true]) {
     const session = harness(audio);
     const { tracks, sent, peers, states } = session;
     const socket = await requestOpenRoom(session);
-    assert.deepEqual(sent, [{ type: "pair" }, { type: "request", sdp: audio ? audioSdp : videoSdp }]);
+    assert.deepEqual(sent, [{ type: "pair" }, { type: "request", media_version: 1, sdp: audio ? audioSdp : videoSdp }]);
     assert.equal(states.at(-1).phase, "negotiating");
     socket.message(granted);
     assert.deepEqual(sent.slice(2), [{ type: "ice", mline: 0, candidate: "local ice" }]);
@@ -365,7 +375,7 @@ for (const audio of [false, true]) {
     assert.deepEqual(peer.transceivers, codecs);
     socket.message({ type: "ice", mline: 0, candidate: "early ice" });
     assert.deepEqual(peer.candidates, []);
-    socket.message({ type: "answer", sdp: "remote sdp" });
+    socket.message({ type: "answer", media_version: 1, sdp: "remote sdp" });
     await setImmediate();
     socket.message({ type: "ice", mline: 0, candidate: "later ice" });
     assert.deepEqual(peer.candidates.map(c => c.candidate), ["early ice", "later ice"]);
@@ -400,7 +410,7 @@ for (const completion of ["empty candidate", "null candidate", "gathering comple
     await setImmediate();
     const expected = [
       { type: "pair" },
-      { type: "request", sdp: audioSdp },
+      { type: "request", media_version: 1, sdp: audioSdp },
       { type: "ice", mline: 0, candidate: "local ice" },
       { type: "ice", mline: 0, candidate: "" },
     ];
@@ -865,7 +875,7 @@ test("redial resumes the same cast with challenge proofs and an authenticated me
   assert.equal(peers.length, 1);
   const offer = socket.nextSend("offer");
   socket.message({ type: "resumed", proof: mac(challenge, 0x01) });
-  assert.deepEqual(await offer, { type: "offer", sdp: videoSdp, proof: mac(challenge, 0x02, videoSdp) });
+  assert.deepEqual(await offer, { type: "offer", media_version: 1, sdp: videoSdp, proof: mac(challenge, 0x02, videoSdp) });
   const peer = peers[1];
   const applied = Promise.withResolvers();
   peer.setRemoteDescription = answer => {
@@ -873,7 +883,7 @@ test("redial resumes the same cast with challenge proofs and an authenticated me
     applied.resolve(answer);
   };
   const sdp = "v=0\r\na=fingerprint:sha-256 AA:BB\r\n";
-  socket.message({ type: "answer", sdp, proof: mac(challenge, 0x03, sdp) });
+  socket.message({ type: "answer", media_version: 1, sdp, proof: mac(challenge, 0x03, sdp) });
   assert.deepEqual(await applied.promise, { type: "answer", sdp });
   peer.connectionState = "connected";
   peer.onconnectionstatechange();
@@ -980,7 +990,7 @@ for (const rejection of ["unknown cast", "forged resume", "substituted SDP", "un
       socket.message({ type: "resumed", proof: mac(challenge, 0x01) });
       await offer;
       socket.message({
-        type: "answer", sdp: "replacement fingerprint",
+        type: "answer", media_version: 1, sdp: "replacement fingerprint",
         proof: rejection === "substituted SDP" ? mac(challenge, 0x03, "original fingerprint") : undefined,
       });
     }
@@ -1128,7 +1138,7 @@ for (const overflow of [false, true]) {
       peer.remoteDescription = answer;
     };
     socket.message(granted);
-    socket.message({ type: "answer", sdp: "remote sdp" });
+    socket.message({ type: "answer", media_version: 1, sdp: "remote sdp" });
     const held = Array.from({ length: 255 }, (_, index) => `remote ${index}`);
     for (const candidate of held) socket.message(remoteCandidate(candidate));
     socket.message(remoteCandidate(""));
@@ -1174,7 +1184,7 @@ test("a candidate of 8192 UTF-8 bytes on the last media line passes in both dire
   socket.message(granted);
   peers[0].onicecandidate(localCandidate(largestCandidate, 1));
   assert.deepEqual(sent.at(-1), remoteCandidate(largestCandidate, 1));
-  socket.message({ type: "answer", sdp: "remote sdp" });
+  socket.message({ type: "answer", media_version: 1, sdp: "remote sdp" });
   socket.message(remoteCandidate(largestCandidate, 1));
   await setImmediate();
   assert.deepEqual(peers[0].candidates, [{ sdpMLineIndex: 1, candidate: largestCandidate }]);
@@ -1187,7 +1197,7 @@ test("an embedded candidate follows the same UTF-8 size limit", async () => {
     const session = harness();
     const socket = await requestOpenRoom(session);
     socket.message(granted);
-    socket.message({ type: "answer", sdp: `v=0\r\na=${value}\r\n` });
+    socket.message({ type: "answer", media_version: 1, sdp: `v=0\r\na=${value}\r\n` });
     await setImmediate();
     assert.equal(Boolean(session.peers[0].remoteDescription), valid);
     if (!valid) {
@@ -1198,7 +1208,7 @@ test("an embedded candidate follows the same UTF-8 size limit", async () => {
   }
 });
 
-for (const reply of [{ type: "answer", sdp: "remote sdp" }, remoteCandidate("early")]) {
+for (const reply of [{ type: "answer", media_version: 1, sdp: "remote sdp" }, remoteCandidate("early")]) {
   test(`${reply.type} before the grant ends the cast with Stop`, async () => {
     const session = harness();
     const { peers, sent, states, tracks } = session;
@@ -1238,8 +1248,8 @@ test("a second answer ends the cast while the first is being applied", async () 
     return new Promise(() => {});
   };
   socket.message(granted);
-  socket.message({ type: "answer", sdp: "first" });
-  socket.message({ type: "answer", sdp: "second" });
+  socket.message({ type: "answer", media_version: 1, sdp: "first" });
+  socket.message({ type: "answer", media_version: 1, sdp: "second" });
   await setImmediate();
   assert.equal(applied, 1);
   assert.equal(states.at(-1).message, "The receiver sent an unexpected message.");
@@ -1252,7 +1262,7 @@ test("an unusable answer sends Stop and hides the parser diagnostic", async () =
   const socket = await requestOpenRoom(session);
   peers[0].setRemoteDescription = async () => { throw new Error("The answer was not usable."); };
   socket.message(granted);
-  socket.message({ type: "answer", sdp: "remote sdp" });
+  socket.message({ type: "answer", media_version: 1, sdp: "remote sdp" });
   await setImmediate();
   assert.equal(states.at(-1).message, invalidMessage);
   assert.equal(tracks[0].readyState, "ended");
@@ -1268,7 +1278,7 @@ test("an unusable ICE candidate sends Stop and hides the parser diagnostic", asy
     };
     socket.message(granted);
     if (queued) socket.message(remoteCandidate("invalid"));
-    socket.message({ type: "answer", sdp: "remote sdp" });
+    socket.message({ type: "answer", media_version: 1, sdp: "remote sdp" });
     if (!queued) {
       await setImmediate();
       socket.message(remoteCandidate("invalid"));
@@ -1316,7 +1326,7 @@ test("reattach candidates wait for the verified proof, the signed offer, and the
   await offer;
   await setImmediate();
   assert.deepEqual(socket.messages.slice(1), [
-    { type: "offer", sdp: videoSdp, proof: mac(challenge, 0x02, videoSdp) },
+    { type: "offer", media_version: 1, sdp: videoSdp, proof: mac(challenge, 0x02, videoSdp) },
     remoteCandidate("local ice"), remoteCandidate("later ice"),
   ]);
 
@@ -1326,7 +1336,7 @@ test("reattach candidates wait for the verified proof, the signed offer, and the
     assert.ok(peer.remoteDescription);
     added.resolve(ice);
   };
-  socket.message({ type: "answer", sdp: "remote sdp", proof: mac(challenge, 0x03, "remote sdp") });
+  socket.message({ type: "answer", media_version: 1, sdp: "remote sdp", proof: mac(challenge, 0x03, "remote sdp") });
   socket.message(remoteCandidate("remote ice"));
   await checking;
   assert.ok(!peer.remoteDescription);
@@ -1405,7 +1415,7 @@ for (const [terminal, phase, message] of [
     socket.message({ type: "resumed", proof: mac(challenge, 0x01) });
     await offer;
     const { checking, release } = holdVerification(t);
-    socket.message({ type: "answer", sdp: "remote sdp", proof: mac(challenge, 0x03, "remote sdp") });
+    socket.message({ type: "answer", media_version: 1, sdp: "remote sdp", proof: mac(challenge, 0x03, "remote sdp") });
     await checking;
     socket.message(terminal);
     socket.drop();
@@ -1520,13 +1530,14 @@ for (const [label, frame, expected] of [
   ["an escaped duplicate version", '{"type":"policy","version":2,"versio\\u006e":2,"require_pin":false,"receive_codecs":{"video":[],"audio":[]},"challenge":"abababababababababababababababababababababababababababababababab"}', connectHint],
   ["an escaped duplicate type", '{"t\\u0079pe":"error",' + policyFields, connectHint],
   ["a policy without a challenge", policy(false, { challenge: undefined }), connectHint],
-  ["a null optional field", policy(false, { max_video_side_px: null }), connectHint],
-  ["a zero max_video_side_px", policy(false, { max_video_side_px: 0 }), connectHint],
-  ["an exponent-spelled max_video_side_px", '{"max_video_side_px":8192e0,' + policyFields, connectHint],
+  ["a null optional field", policy(false, { display_resolution: null }), connectHint],
+  ["an exponent in the media version", JSON.stringify(policy(false)).replace('[{"version":1', '[{"version":1e0'), connectHint],
+  ["a zero display width", policy(false, { display_resolution: {width: 0, height: 1} }), connectHint],
+  ["a fractional display width", '{"display_resolution":{"width":1.2,"height":9},' + policyFields, connectHint],
   ["an unknown policy field", policy(false, { future: true }), connectHint],
-  ["an unknown receive_codecs field", policy(false, { receive_codecs: { video: [], audio: [], data: [] } }), connectHint],
-  ["an invalid codec ID", policy(false, { receive_codecs: { video: ["VP8"], audio: [] } }), connectHint],
-  ["a duplicate codec ID", policy(false, { receive_codecs: { video: ["vp8", "vp8"], audio: [] } }), connectHint],
+  ["an unknown receive_codecs field", policy(false, { media: [{ version: 1, receive_codecs: { video: [], audio: [], data: [] } }] }), connectHint],
+  ["an invalid codec ID", policy(false, { media: [{ version: 1, receive_codecs: { video: ["VP8"], audio: [] } }] }), connectHint],
+  ["a duplicate codec ID", policy(false, { media: [{ version: 1, receive_codecs: { video: ["vp8", "vp8"], audio: [] } }] }), connectHint],
   ["a frame other than policy or error", { type: "paired", require_pin: false }, connectHint],
   ["a generic error", { type: "error", code: "generic", message: "Receiver offline." }, connectHint],
 ]) {
@@ -1549,7 +1560,7 @@ test("a policy with optional capabilities and unknown codec IDs starts pairing",
   const { sender, sockets, sent, states } = harness();
   sender.start();
   sockets[0].open();
-  sockets[0].raw('{"type":"policy","version":1,"require_pin":false,"receive_codecs":{"video":["av1","vp8"],"audio":[]},"max_video_side_px":4294967295,"challenge":"abababababababababababababababababababababababababababababababab"}');
+  sockets[0].raw('{"type":"policy","version":1,"require_pin":false,"app_version":"1","media":[{"version":1,"receive_codecs":{"video":["av1","vp8"],"audio":[]},"max_resolution":{"width":4294967295,"height":2160}}],"challenge":"abababababababababababababababababababababababababababababababab"}');
   assert.deepEqual(sent, [{ type: "pair" }]);
   assert.equal(states.at(-1).phase, "pairing");
   sender.stop();
@@ -1580,11 +1591,11 @@ test("every offer follows the video limit in the newest policy", async t => {
   };
   sender.start();
   sockets[0].open();
-  sockets[0].message(policy(false, { max_video_side_px: 8192 }));
+  sockets[0].message(policy(false, { display_resolution: { width: 8192, height: 8192 } }));
   sockets[0].message({ type: "paired", require_pin: false });
   await sender.share();
   sockets[0].message(granted);
-  for (const fields of [{ max_video_side_px: 4096 }, { max_video_side_px: 16384 }, {}]) {
+  for (const fields of [{ display_resolution: { width: 4096, height: 4096 } }, { display_resolution: { width: 16384, height: 16384 } }, {}]) {
     sockets.at(-1).drop();
     t.mock.timers.tick(1_000);
     const socket = sockets.at(-1);
@@ -1597,7 +1608,7 @@ test("every offer follows the video limit in the newest policy", async t => {
   sockets.at(-1).message({ type: "access_changed" });
   sender.pairAgain();
   sockets.at(-1).open();
-  sockets.at(-1).message(policy(false, { max_video_side_px: 0xffff_ffff }));
+  sockets.at(-1).message(policy(false, { display_resolution: { width: 0xffff_ffff, height: 0xffff_ffff } }));
   sockets.at(-1).message({ type: "paired", require_pin: false });
   await setImmediate();
   assert.deepEqual(limits, [8192, 4096, 16384, 0x7fff_ffff, 0x7fff_ffff]);
@@ -1610,7 +1621,7 @@ test("a one-pixel receiver limit stops the browser before it sends oversized vid
   const { sender, sockets, states, tracks } = harness();
   sender.start();
   sockets[0].open();
-  sockets[0].message(policy(false, { max_video_side_px: 1 }));
+  sockets[0].message(policy(false, { display_resolution: { width: 1, height: 1 } }));
   sockets[0].message({ type: "paired", require_pin: false });
   await sender.share();
   assert.equal(states.at(-1).message, "The receiver's video limit is too small for browser casting.");
@@ -1634,7 +1645,7 @@ test("rejects a proof on an initial answer before setting the remote description
   const socket = await requestOpenRoom(session);
   socket.message(granted);
   await setImmediate();
-  socket.message({ type: "answer", sdp: "v=0", proof: "01".repeat(32) });
+  socket.message({ type: "answer", media_version: 1, sdp: "v=0", proof: "01".repeat(32) });
   await setImmediate();
   assert.ok(!session.peers[0].remoteDescription);
   assert.equal(session.states.at(-1).message, "The receiver sent an unexpected message.");
@@ -1726,11 +1737,11 @@ const vectorSdp = "v=0\r\n";
 const vector = [
   "f22f932334792ad478ae5db7ac3f3680d347173507e29c878d61cf9fd47bde69",
   "7d1fac83f4b3bb68968075e699b9fc60b9a62c10ce1ed2769c0c7f1810779753",
-  "5c2e2b8e10d3f8677e0803e67b21d8bd600b6dee77885779d4ea964b562303f6",
-  "3b57c74dcf2241557ad7a8b7b0b10e7a3f2b9d085fff4e43367b7492b1cbe8c1",
+  "22579016dfb9881afcc87d96be87eaa402df3293e3bf54fa4fa21ba6ef6831d0",
+  "fac1bb8070cccf1a248d6ccb9f4c77a0adfb012c4399141d3fd04aacc3f5b608",
 ];
 
-for (const variant of ["the fixed vector", "a wrong-version proof", "changed SDP line endings"]) {
+for (const variant of ["the fixed vector", "a wrong-version proof", "a wrong media version", "changed SDP line endings"]) {
   test(`resume with ${variant}`, async () => {
     const session = harness();
     const { sender, peers, states, tracks, nextPhase } = session;
@@ -1751,11 +1762,13 @@ for (const variant of ["the fixed vector", "a wrong-version proof", "changed SDP
     } else {
       const offer = socket.nextSend("offer");
       socket.message({ type: "resumed", proof: vector[1] });
-      assert.deepEqual(await offer, { type: "offer", sdp: vectorSdp, proof: vector[2] });
+      assert.deepEqual(await offer, { type: "offer", media_version: 1, sdp: vectorSdp, proof: vector[2] });
       const applied = Promise.withResolvers();
+      peers[1].getTransceivers = () => [];
       peers[1].setRemoteDescription = async answer => applied.resolve(answer);
-      const proof = variant === "the fixed vector" ? vector[3] : mac(vectorContext, 0x03, "v=0\n", 1, vectorKey);
-      socket.message({ type: "answer", sdp: vectorSdp, proof });
+      const proof = variant === "the fixed vector" ? vector[3] : variant === "a wrong media version"
+        ? mac(vectorContext, 0x03, vectorSdp, 1, vectorKey, 2) : mac(vectorContext, 0x03, "v=0\n", 1, vectorKey);
+      socket.message({ type: "answer", media_version: 1, sdp: vectorSdp, proof });
       if (variant === "the fixed vector") assert.deepEqual(await applied.promise, { type: "answer", sdp: vectorSdp });
     }
     if (variant !== "the fixed vector") {
@@ -1767,3 +1780,75 @@ for (const variant of ["the fixed vector", "a wrong-version proof", "changed SDP
     assert.equal(states.at(-1).phase, "idle");
   });
 }
+
+test("subprotocol mismatch stops before hello or pairing", async () => {
+  const { sender, sockets, states, sent } = harness();
+  sender.start();
+  const [socket] = sockets;
+  socket.open();
+  socket.protocol = "softscreen.v2";
+  socket.message(policy(false));
+  await setImmediate();
+  assert.equal(states.at(-1).error, "version-mismatch");
+  assert.equal(socket.hello, undefined);
+  assert.deepEqual(sent, []);
+});
+
+test("requested audio cannot be dropped to satisfy another media version", async () => {
+  const { sender, sockets, states } = harness(true);
+  sender.start();
+  const [socket] = sockets;
+  socket.open();
+  socket.message(policy(false, { media: [
+    { version: 2, receive_codecs: { video: ["vp8"], audio: ["opus"] } },
+    { version: 1, receive_codecs: { video: ["vp8"], audio: [] } },
+  ] }));
+  socket.message({ type: "paired", require_pin: false });
+  await sender.share();
+  assert.match(states.at(-1).message, /Incompatible cast/);
+  assert.deepEqual(socket.messages, [{ type: "pair" }]);
+});
+
+test("a live offer leaves capture unchanged until accepted", async () => {
+  const session = harness(true);
+  const { sender, peers, sockets, tracks, states } = session;
+  const socket = await requestOpenRoom(session);
+  assert.deepEqual(socket.hello, { type: "hello", app_version: "0.0.0" });
+  socket.message(granted);
+  const answer = { type: "answer", media_version: 1, sdp: "answer" };
+  socket.message(answer);
+  await setImmediate();
+  const [peer] = peers;
+  peer.connectionState = "connected";
+  peer.onconnectionstatechange();
+  const initial = tracks[0].constraints;
+  const update = {
+    type: "capabilities", display_resolution: { width: 3840, height: 2160 },
+    media: [{ ...policy(false).media[0], max_resolution: { width: 2560, height: 4000 } }],
+  };
+  for (const accepted of [false, true]) {
+    const offer = socket.nextSend("offer");
+    socket.message(update);
+    assert.deepEqual(await offer, { type: "offer", media_version: 1, sdp: audioSdp });
+    assert.deepEqual(tracks[0].constraints, initial);
+    socket.message(accepted ? answer : { type: "rejected" });
+    await setImmediate();
+    assert.equal(states.at(-1).phase, "sharing");
+    assert.equal(peers.length, 1);
+    assert.equal(sockets.length, 1);
+    assert.ok(tracks.every(t => t.readyState === "live"));
+  }
+  assert.deepEqual(tracks[0].constraints, { width: { max: 2560 }, height: { max: 2160 } });
+  sender.stop();
+});
+
+test("a receiver that declines the audio track cannot start a video-only cast", async () => {
+  const session = harness(true);
+  const socket = await requestOpenRoom(session);
+  session.peers[0].getTransceivers = () => [{ currentDirection: "sendonly" }, { currentDirection: "inactive" }];
+  socket.message(granted);
+  socket.message({ type: "answer", media_version: 1, sdp: "answer" });
+  await setImmediate();
+  assert.equal(session.states.at(-1).message, invalidMessage);
+  assert.deepEqual(socket.messages.at(-1), { type: "stop" });
+});

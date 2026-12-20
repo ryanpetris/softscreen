@@ -27,7 +27,7 @@ use crate::pairing::{
 };
 use crate::{media, platform};
 use http::{Listener, lan_address};
-use pairing::{Access, CastRequest, Incoming, Peer, access_changed};
+use pairing::{Access, CastRequest, Incoming, Peer};
 use protocol::{ClientMessage, Reply, Socket, read, send, terminal};
 
 type Error = Box<dyn StdError + Send + Sync>;
@@ -121,6 +121,7 @@ struct Client {
     socket: Option<Socket>,
     request: Request,
     media: Option<Media>,
+    pending_offer: bool,
     peer: Peer,
     revision: u64,
     established: bool,
@@ -156,6 +157,7 @@ impl Client {
             socket: Some(request.socket),
             request: Request::new(id),
             media: None,
+            pending_offer: false,
             peer: request.peer,
             revision: request.revision,
             established: false,
@@ -186,6 +188,7 @@ impl Client {
     }
 
     fn pause_media(&mut self) -> Instant {
+        self.pending_offer = false;
         self.media.take();
         self.browser_challenge.take();
         self.recovery_deadline()
@@ -245,7 +248,11 @@ impl Client {
     ) -> Option<Reply> {
         let resume = &self.resume;
         if &self.peer != peer
-            || !verify_mac(resume, &proof_context(peer.version, &context, 0, ""), proof)
+            || !verify_mac(
+                resume,
+                &proof_context(peer.version, &context, 0, None),
+                proof,
+            )
         {
             return None;
         }
@@ -253,7 +260,7 @@ impl Client {
             return None;
         }
         let reply = Reply::Resumed {
-            proof: mac(resume, &proof_context(peer.version, &context, 1, "")),
+            proof: mac(resume, &proof_context(peer.version, &context, 1, None)),
         };
         let deadline = self.detach();
         self.socket = socket.take();
@@ -264,32 +271,53 @@ impl Client {
         Some(reply)
     }
 
-    fn verify_offer(&self, sdp: &str, proof: Option<&str>) -> Result<(), Error> {
+    fn verify_offer(
+        &self,
+        media_version: u16,
+        sdp: &str,
+        proof: Option<&str>,
+    ) -> Result<(), Error> {
         match (&self.browser_challenge, proof) {
             (Some(challenge), Some(proof))
                 if verify_mac(
                     &self.resume,
-                    &proof_context(self.peer.version, challenge, 2, sdp),
+                    &proof_context(self.peer.version, challenge, 2, Some((media_version, sdp))),
                     &parse_secret(proof)?,
                 ) =>
             {
                 Ok(())
             }
-            (None, None) if self.peer.native => Ok(()),
+            (None, None) if self.peer.native || matches!(self.request.phase, Phase::Connected) => {
+                Ok(())
+            }
             _ => Err("The sender's resumed media offer could not be verified.".into()),
         }
     }
 
     fn media_signal(&mut self, signal: media::Signal) -> Option<Reply> {
         match signal {
-            media::Signal::Answer(sdp) => {
+            media::Signal::Rejected => {
+                self.pending_offer = false;
+                Some(Reply::Rejected {})
+            }
+            media::Signal::Answer(media_version, sdp) => {
+                self.pending_offer = false;
                 let proof = self.browser_challenge.as_ref().map(|challenge| {
                     mac(
                         &self.resume,
-                        &proof_context(self.peer.version, challenge, 3, &sdp),
+                        &proof_context(
+                            self.peer.version,
+                            challenge,
+                            3,
+                            Some((media_version, &sdp)),
+                        ),
                     )
                 });
-                Some(Reply::Answer { sdp, proof })
+                Some(Reply::Answer {
+                    media_version,
+                    sdp,
+                    proof,
+                })
             }
             media::Signal::Connected => {
                 if self
@@ -339,11 +367,38 @@ impl Client {
                 self.recover();
                 Ok(None)
             }
-            Input::Media(signal) => Ok(self.media_signal(signal)),
-            Input::Wire(ClientMessage::Offer { sdp, proof }) => {
+            Input::Media(signal) => {
+                let connected = matches!(signal, media::Signal::Connected);
+                let reply = self.media_signal(signal);
+                if connected && let Some(socket) = self.socket.as_mut() {
+                    return Ok(socket.update_resolution(*policy));
+                }
+                Ok(reply)
+            }
+            Input::Wire(ClientMessage::Offer {
+                media_version,
+                sdp,
+                proof,
+            }) => {
+                if matches!(self.request.phase, Phase::Connected) {
+                    if !self.pending_offer
+                        && self
+                            .verify_offer(media_version, &sdp, proof.as_deref())
+                            .is_ok()
+                        && let Ok(next) = media::Offer::for_version(media_version, &sdp)
+                        && self
+                            .media
+                            .as_ref()
+                            .is_some_and(|media| media.peer.reoffer(next))
+                    {
+                        self.pending_offer = true;
+                        return Ok(None);
+                    }
+                    return Ok(Some(Reply::Rejected {}));
+                }
                 let id = self.request.offer(self.recovery)?;
-                self.verify_offer(&sdp, proof.as_deref())?;
-                self.media = Some(offer(id, media::Offer::parse(&sdp)?)?);
+                self.verify_offer(media_version, &sdp, proof.as_deref())?;
+                self.media = Some(offer(id, media::Offer::for_version(media_version, &sdp)?)?);
                 Ok(None)
             }
             Input::Wire(ClientMessage::Ice { .. })
@@ -505,8 +560,8 @@ async fn admit_request(
         }
         let offer = request
             .sdp
-            .as_deref()
-            .map(media::Offer::parse)
+            .as_ref()
+            .map(|(version, sdp)| media::Offer::for_version(*version, sdp))
             .transpose()
             .map_err(Reply::cast_error)?;
         Ok(Some((random().map_err(Reply::error)?, offer)))
@@ -541,7 +596,11 @@ async fn admit_request(
 
 async fn respond(client: &mut Option<Client>, error: &mut Option<String>, reply: Reply) {
     match reply {
-        reply @ (Reply::Resumed { .. } | Reply::Answer { .. } | Reply::Ice { .. }) => {
+        reply @ (Reply::Resumed { .. }
+        | Reply::Answer { .. }
+        | Reply::Ice { .. }
+        | Reply::Rejected {}
+        | Reply::Capabilities { .. }) => {
             let current = client.as_mut().unwrap();
             if !send(current.socket.as_mut().unwrap(), reply).await
                 && let Some(reply) = current.stop_or_recover().await
@@ -582,6 +641,9 @@ async fn run(
     loop {
         let timeout = client.as_ref().and_then(Client::setup_timeout);
         let revision = client.as_ref().and_then(Client::setup_revision);
+        let live = client
+            .as_ref()
+            .is_some_and(|c| matches!(c.request.phase, Phase::Connected));
         let mut requested = None;
         let mut yielded = None;
         let reply = tokio::select! {
@@ -590,9 +652,18 @@ async fn run(
                 retire_stale(&mut client, &policy);
                 client.is_some().then(|| Reply::error(message))
             }
-            _ = async { access_changed(&mut access, revision.unwrap()).await }, if revision.is_some() => {
-                retire_stale(&mut client, &access.borrow());
-                None
+            _ = async {
+                if access.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }, if live || revision.is_some() => {
+                let policy = *access.borrow_and_update();
+                retire_stale(&mut client, &policy);
+                if live {
+                    client.as_mut().unwrap().socket.as_mut().unwrap().update_resolution(policy)
+                } else {
+                    None
+                }
             }
             command = commands.recv() => match command {
                 None => break,

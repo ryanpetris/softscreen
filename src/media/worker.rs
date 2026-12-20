@@ -14,17 +14,21 @@ pub struct Worker {
     pub init_error: Option<String>,
 }
 
+pub(super) enum Update {
+    Ice(u32, String),
+    Offer(Offer),
+}
+
 struct Job {
     playback: Arc<Playback>,
     offer: Offer,
-    candidates: mpsc::Receiver<(u32, String)>,
+    updates: mpsc::Receiver<Update>,
     stopped: oneshot::Receiver<()>,
 }
 
 pub struct Peer {
     playback: Arc<Playback>,
-    candidates: mpsc::Sender<(u32, String)>,
-    media_lines: u32,
+    updates: mpsc::Sender<Update>,
     _stop: oneshot::Sender<()>,
 }
 
@@ -65,21 +69,19 @@ impl Worker {
         offer: Offer,
     ) -> Result<Peer> {
         let playback = Arc::new(Playback::new(session, proxy, inbox, audio.start(), events));
-        let (candidates, incoming) = mpsc::channel(256);
+        let (updates, incoming) = mpsc::channel(256);
         let (stop, stopped) = oneshot::channel();
-        let media_lines = offer.sdp.medias_len();
         self.pending
             .send(Mutex::new(Some(Job {
                 playback: playback.clone(),
-                candidates: incoming,
+                updates: incoming,
                 offer,
                 stopped,
             })))
             .map_err(|_| "Media worker stopped")?;
         Ok(Peer {
             playback,
-            candidates,
-            media_lines,
+            updates,
             _stop: stop,
         })
     }
@@ -98,7 +100,7 @@ impl Job {
             }
         };
         if let Err(error) = pipeline
-            .receive(self.offer, &mut self.candidates, &mut self.stopped)
+            .receive(self.offer, &mut self.updates, &mut self.stopped)
             .await
         {
             self.playback.fail(error.to_string());
@@ -111,11 +113,12 @@ impl Peer {
         self.playback.enable()
     }
 
+    pub fn reoffer(&self, offer: Offer) -> bool {
+        self.updates.try_send(Update::Offer(offer)).is_ok()
+    }
+
     pub fn ice(&self, mline: u32, candidate: String) -> Result<()> {
-        if !crate::pairing::valid_ice(mline, &candidate, self.media_lines) {
-            return Err("Invalid ICE candidate".into());
-        }
-        match self.candidates.try_send((mline, candidate)) {
+        match self.updates.try_send(Update::Ice(mline, candidate)) {
             Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => Ok(()),
             Err(mpsc::error::TrySendError::Full(_)) => {
                 Err("Too many pending ICE candidates".into())

@@ -1,6 +1,6 @@
 # Softscreen v1 Protocol
 
-This document specifies version 1 (`v=1`) of the Softscreen local-network
+This document specifies version 1 (`softscreen.v1`) of the Softscreen local-network
 casting protocol used between Softscreen receivers, native/Android senders, and
 the embedded browser sender.
 
@@ -43,8 +43,8 @@ browser assets only over HTTPS.
 
 | Method and path | Purpose | Cache-Control |
 | --- | --- | --- |
-| `GET /session?v=<N>` | Browser signaling WebSocket | N/A (upgrade) |
-| `GET /native-session?v=<N>` | Native and Android signaling WebSocket | N/A (upgrade) |
+| `GET /session` | Browser signaling WebSocket | N/A (upgrade) |
+| `GET /native-session` | Native and Android signaling WebSocket | N/A (upgrade) |
 | `GET /` | Embedded browser HTML (`text/html; charset=utf-8`) | `no-cache` |
 | `GET /assets/<file>` | Hashed browser assets (JS, CSS, font) | `public, max-age=31536000, immutable` |
 | Other paths | HTTP `404` | N/A |
@@ -58,46 +58,13 @@ Header checks run before query checks and reject failures with HTTP `403`:
 - `/session` requires exactly one `Origin` header matching `https://<authority>`
   byte-for-byte; `/native-session` forbids `Origin`.
 
-Query checks then require the raw query string to be exactly `v=<N>`, where
-`<N>` is a canonical positive ASCII decimal integer in `1..=65535` (digits
-`0`-`9` only; no leading zero, sign, percent-escape, extra/repeated keys, empty
-query, or overflow). Invalid queries return HTTP `400` before upgrade.
+Neither endpoint accepts query parameters. Requests with a query string receive HTTP `400`.
 
-### Bootstrap Invariants and Version Selection
+### Bootstrap and version selection
 
-Stable across protocol versions: (1) `/session` and `/native-session` routes,
-(2) `?v=<N>` query grammar, and (3) first receiver WebSocket frame is either
-`policy` with selected integer `version` or bootstrap `error` with
-`code == "unsupported_version"`.
+Clients offer supported signaling versions in `Sec-WebSocket-Protocol` (`softscreen.v1`). The receiver picks the highest shared version or rejects the upgrade with HTTP `400`. Browsers cannot distinguish pre-upgrade HTTP errors.
 
-- Fresh connections offer the sender's highest version (`?v=1`). The receiver
-  selects the highest supported version `<= offer` (`1` in this v1 receiver) and
-  sends `policy` with `"version":1`.
-- A future receiver with no supported overlap completes the upgrade, sends
-  first-frame `error` with `code == "unsupported_version"`, and runs the
-  terminal close handshake (Section 8).
-- Follow-up sockets (native PIN verification, native `begin`, and both routes'
-  `resume`) offer `?v=<selected>` and require `policy.version == selected`.
-- Before sending credentials (`open`, `pake_start`, `pair`, `begin`, `resume`),
-  senders validate unambiguous top-level `type` and integer `version` first,
-  then the full v1 schema:
-  - **Native**: on `policy`, requires a single `u16` `version` matching
-    `version == 1 && version <= offered && (!pinned || version == offered)`
-    before validating remaining fields (so unsupported versions with unfamiliar
-    fields still classify as version mismatch). On first connect, PIN
-    verification, and `begin`, a valid version mismatch, bootstrap
-    `unsupported_version`, or HTTP `400` shows update guidance. An invalid
-    first frame shows an invalid-message error. Both failures close without
-    sending credentials. During redial either failure prompts Pair Again and
-    keeps capture (Section 8).
-  - **Browser**: accepts `policy` with a single `u16` `version == offered` (`1`)
-    or bootstrap `unsupported_version` `error`. Version mismatch (even with
-    unfamiliar `policy` fields) or `unsupported_version` closes without sending
-    credentials and shows a reload hint; pre-policy transport errors, malformed
-    `policy`, or other first frames close without sending credentials and show a
-    generic connect hint without blaming version mismatch. Never auto-reloads.
-- Senders never fall back or retry at another version after HTTP `400`/`403`,
-  TLS, transport, version, auth, schema, or media failure.
+After the upgrade, the receiver sends `policy` first. The sender checks the selected signaling version against the negotiated subprotocol before sending credentials. It sends `hello` with its application version before authentication. Both application versions identify releases and do not select the protocol. Follow-up sockets for PIN verification, admission, and resume offer only the pinned signaling version.
 
 ## 2. Framing, Schema Rules, Encodings, and Extensibility
 
@@ -111,16 +78,16 @@ Stable across protocol versions: (1) `/session` and `/native-session` routes,
   of the reply and Close. Browser also rejects lone UTF-16 surrogates
   (`\uD800`-`\uDFFF`) in JSON keys or strings.
 - **Strict JSON**: top-level object only; closed v1 `type` and field sets
-  (including fieldless messages and `policy.receive_codecs`); absent optional
-  fields (`pair.pin`, `policy.max_video_side_px`, `policy.challenge`,
+  (including fieldless messages and `policy.media[].receive_codecs`); absent optional
+  fields (`pair.pin`, `display_resolution`, `max_resolution`, `policy.challenge`,
   `offer.proof`, `answer.proof`) must be omitted (`null` rejected); `policy`
   valid only as first frame.
 - **Duplicate keys and integers**: senders emit unique keys. Native peers reject
   duplicate keys anywhere (including Unicode escapes like `"t\u0079pe"` or
   `"versio\u006e"`); the browser sender rejects duplicate top-level `type` on
   every frame and duplicate top-level `version` on the first `policy` frame
-  (including escapes). Integer fields (`policy.version`,
-  `policy.max_video_side_px`, `ice.mline`) must be JSON unsigned integer
+  (including escapes). Integer fields (`policy.version`, `media[].version`, `media_version`,
+  `resolution.width`, `resolution.height`, `ice.mline`) must be JSON unsigned integer
   literals (`0` or `[1-9][0-9]*`, no `.` or exponent).
 
 ### Field Encodings
@@ -131,8 +98,8 @@ Stable across protocol versions: (1) `/session` and `/native-session` routes,
 | `hex64` | 64 lowercase ASCII hex chars (`^[0-9a-f]{64}$`), 32 bytes. |
 | `b64u` | Unpadded base64url (`A-Z`, `a-z`, `0-9`, `-`, `_`, no `=`), exact OPAQUE length: `pake_start` 96 B (128 chars), `pake_response` 320 B (427 chars), `pake_finish` 64 B (86 chars). |
 | `sdp` | Valid UTF-8 string (no lone surrogates; SDP rules in Section 7). |
-| `u16` | Unsigned integer literal `1..=65535` (`policy.version`). |
-| `u32+` | Unsigned integer literal `1..=4294967295` (`policy.max_video_side_px`). |
+| `u16` | Unsigned integer literal `1..=65535` (`policy.version`, `media[].version`, `media_version`). |
+| `u32+` | Unsigned integer literal `1..=4294967295` (`resolution.width`, `resolution.height`). |
 | `u32` | Unsigned integer literal `0..=4294967295` at schema layer (`ice.mline`). |
 | `codec_id` | Lowercase ASCII `^[a-z0-9][a-z0-9._-]*$`, unique within its array. |
 | `nonblank` | Non-empty string with at least one character outside Unicode `White_Space` and `U+FEFF` (`error.message`). |
@@ -145,7 +112,7 @@ Unrecognized valid strings in these three sets remain schema-valid:
    - `generic`: displays receiver `error.message`. See Section 8 for the v1
      `pair-again` recovery-timeout special case matching decoded
      `code == "generic"` and exact decoded
-     `message == "Lost the connection to the sender."` (no separate error code).
+     `message == "Lost the connection to the sender."`.
    - `incompatible_format`: terminal; senders show local format copy and release
      capture.
    - `invalid_admission`: native `begin` only (not used on `/session`); native
@@ -159,7 +126,7 @@ Unrecognized valid strings in these three sets remain schema-valid:
    open), `admission_table_full` (`open`, `pake_finish`). Unknown string behaves
    like ordinary `busy` (refuses pairing/initial cast; retries on `resume`
    within recovery deadline).
-3. **`policy.receive_codecs` IDs**: `"vp8"` (`video`), `"opus"` (`audio`).
+3. **`policy.media[].receive_codecs` IDs**: `"vp8"` (`video`), `"opus"` (`audio`).
    Unrecognized valid `codec_id` strings are ignored; SDP is authoritative.
 
 ## 3. Messages (v1) and Canonical Examples
@@ -168,7 +135,10 @@ Optional keys marked `?` must be omitted when absent.
 
 | `type` | Direction | Route and legal phase | Exact JSON shape |
 | --- | --- | --- | --- |
-| `policy` | Receiver -> Sender | First frame on both routes (`challenge` required on `/session`, forbidden on `/native-session`) | `{"type":"policy","version":1,"require_pin":bool,"receive_codecs":{"video":[codec_id],"audio":[codec_id]},"max_video_side_px":u32+?,"challenge":hex64?}` |
+| `policy` | Receiver -> Sender | First frame. Only `/session` requires and permits a challenge | `{"type":"policy","version":1,"app_version":nonblank,"require_pin":bool,"media":[media],"display_resolution":resolution?,"challenge":hex64?}` |
+| `hello` | Sender -> Receiver | Before authentication | `{"type":"hello","app_version":nonblank}` |
+| `capabilities` | Receiver -> Sender | Updated limits on a connected session | `{"type":"capabilities","media":[media],"display_resolution":resolution?}` |
+| `rejected` | Receiver -> Sender | Declines a live change and keeps playback active | `{"type":"rejected"}` |
 | `open` | Native -> Receiver | First client frame on `/native-session` when pairing without PIN | `{"type":"open"}` |
 | `pake_start` | Native -> Receiver | First client frame on `/native-session` to start PIN PAKE | `{"type":"pake_start","message":b64u}` |
 | `pake_response` | Receiver -> Native | Reply to `pake_start` on `/native-session` | `{"type":"pake_response","message":b64u}` |
@@ -177,12 +147,12 @@ Optional keys marked `?` must be omitted when absent.
 | `begin` | Native -> Receiver | First client frame on fresh `/native-session` socket to start cast | `{"type":"begin","admission":hex64}` |
 | `pair` | Browser -> Receiver | Pairing on `/session` before `paired`; retried on same socket after `pin_required`/`wrong_pin` | `{"type":"pair","pin":digits6?}` |
 | `paired` | Receiver -> Browser | Pairing complete on `/session` | `{"type":"paired","require_pin":bool}` |
-| `request` | Browser -> Receiver | Initial cast request after `paired` on `/session`; always carries initial SDP offer | `{"type":"request","sdp":sdp}` |
+| `request` | Browser -> Receiver | Initial cast request after `paired` on `/session`; always carries initial SDP offer | `{"type":"request","media_version":u16,"sdp":sdp}` |
 | `granted` | Receiver -> Sender | Cast granted after `request` (`/session`) or `begin` (`/native-session`) | `{"type":"granted","resume_key":hex64}` |
 | `resume` | Sender -> Receiver | First client frame on fresh socket on either route to reattach cast | `{"type":"resume","proof":hex64}` |
 | `resumed` | Receiver -> Sender | Reattach accepted on either route | `{"type":"resumed","proof":hex64}` |
-| `offer` | Sender -> Receiver | Native after `granted`/`resumed` (`proof` forbidden); browser only after `resumed` (`proof` required) | `{"type":"offer","sdp":sdp,"proof":hex64?}` |
-| `answer` | Receiver -> Sender | Initial answer on either route or native reattach (`proof` omitted); browser post-`resumed` (`proof` present) | `{"type":"answer","sdp":sdp,"proof":hex64?}` |
+| `offer` | Sender -> Receiver | Native initial offer, reattach, or live change. Only resumed browser sockets require and permit proof | `{"type":"offer","media_version":u16,"sdp":sdp,"proof":hex64?}` |
+| `answer` | Receiver -> Sender | Initial answer on either route or native reattach (`proof` omitted); browser post-`resumed` (`proof` present) | `{"type":"answer","media_version":u16,"sdp":sdp,"proof":hex64?}` |
 | `ice` | Both directions | Active signaling after `granted` or reattach `offer`/`answer`; empty `candidate` is end-of-candidates | `{"type":"ice","mline":u32,"candidate":str}` |
 | `stop` | Sender -> Receiver | Teardown (browser after `request` sent or on in-flight `resume`; native after `begin`/grant or on in-flight `resume`) | `{"type":"stop"}` |
 | `stopped` | Receiver -> Sender | Terminal cast end on both routes | `{"type":"stopped"}` |
@@ -205,7 +175,7 @@ Optional keys marked `?` must be omitted when absent.
   `/native-session`):
 
 ```json
-{"type":"policy","version":1,"require_pin":false,"receive_codecs":{"video":["av1","vp8"],"audio":[]},"max_video_side_px":4294967295,"challenge":"abababababababababababababababababababababababababababababababab"}
+{"type":"policy","version":1,"app_version":"0.0.0","require_pin":false,"media":[{"version":1,"receive_codecs":{"video":["av1","vp8"],"audio":[]},"max_resolution":{"width":3840,"height":2160}}],"challenge":"abababababababababababababababababababababababababababababababab"}
 ```
 
 - **Invalid receiver frames** (`Receiver -> Sender`, both routes, any frame;
@@ -213,7 +183,7 @@ Optional keys marked `?` must be omitted when absent.
 
 ```json
 {"type":"stopped","extra":true}
-{"type":"answer","sdp":"","proof":null}
+{"type":"answer","media_version":1,"sdp":"","proof":null}
 {"type":"ice","mline":0.0,"candidate":""}
 ```
 
@@ -221,7 +191,7 @@ Optional keys marked `?` must be omitted when absent.
   Sender`, both routes, first frame; rejected without sending credentials):
 
 ```json
-{"type":"policy","version":2,"versio\u006e":2,"require_pin":false,"receive_codecs":{"video":[],"audio":[]},"challenge":"abababababababababababababababababababababababababababababababab"}
+{"type":"policy","version":1,"versio\u006e":1,"app_version":"0.0.0","require_pin":false,"media":[{"version":1,"receive_codecs":{"video":["vp8"],"audio":[]}}],"challenge":"abababababababababababababababababababababababababababababababab"}
 ```
 
 - **Invalid client frame** (`Browser -> Receiver`, `/session`, pairing;
@@ -236,26 +206,26 @@ Optional keys marked `?` must be omitted when absent.
 ### Route Sequences
 
 ```text
-Browser (/session?v=1):
-  Initial: <- policy(challenge) -> pair[pin] (retry on pin_required/wrong_pin)
+Browser (/session):
+  Initial: <- policy(challenge) -> hello -> pair[pin] (retry on pin_required/wrong_pin)
            <- paired -> request(sdp) <- granted(resume_key) <- answer <-> ice
-  Resume:  <- policy(challenge) -> resume(0x00) <- resumed(0x01)
+  Resume:  <- policy(challenge) -> hello -> resume(0x00) <- resumed(0x01)
            -> offer(sdp, 0x02) <- answer(sdp, 0x03) <-> ice
 
-Native and Android (/native-session?v=1):
-  Open:    <- policy -> open <- admitted(admission) [socket held as lease]
-  PIN:     <- policy [close]; new socket -> <- policy -> pake_start
+Native and Android (/native-session):
+  Open:    <- policy -> hello -> open <- admitted(admission) [socket held as lease]
+  PIN:     <- policy -> hello [close]; new socket -> <- policy -> hello -> pake_start
            <- pake_response -> pake_finish <- admitted(admission) [lease]
-  Cast:    new socket -> <- policy -> begin(admission) <- granted(resume_key)
+  Cast:    new socket -> <- policy -> hello -> begin(admission) <- granted(resume_key)
            -> offer(sdp) <- answer(sdp) <-> ice
-  Resume:  new socket -> <- policy -> resume(0x00) <- resumed(0x01)
+  Resume:  new socket -> <- policy -> hello -> resume(0x00) <- resumed(0x01)
            -> offer(sdp) <- answer(sdp) <-> ice
 ```
 
 ### Access Policy Revisions and PIN Pacing
 
 Monotonic `revision` increments when `require_pin` or the PIN digits change
-(`max_video_side_px` updates do not change `revision`).
+(resolution updates do not change `revision`).
 
 - **No bound revision while waiting to pair**: unpaired sockets waiting for
   `pair`, `open`, or `pake_start` (including browser retries after `wrong_pin`
@@ -376,7 +346,9 @@ Monotonic `revision` increments when `require_pin` or the PIN digits change
 `hex64`:
 
 ```text
-input = version_be16 (2 B) || binding_context (32 B) || direction (1 B) || sdp_utf8 (0 or N B)
+prefix = version_be16 (2 B) || binding_context (32 B) || direction (1 B)
+resume, resumed: prefix
+browser offer, answer on a resumed socket: prefix || media_version_be16 (2 B) || sdp_utf8
 ```
 
 - `binding_context`: 32-byte TLS exporter (`/native-session`) or decoded
@@ -389,7 +361,7 @@ input = version_be16 (2 B) || binding_context (32 B) || direction (1 B) || sdp_u
 
 ### Proof Test Vectors
 
-Shared inputs: `version = 1` (`0001`),
+Shared inputs: `media_version = 1`, `version = 1` (`0001`),
 `resume_key` (bytes `32..=63`) =
 `202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f`,
 `binding_context` (bytes `0..=31`) =
@@ -400,8 +372,8 @@ Shared inputs: `version = 1` (`0001`),
 | --- | --- | --- | --- |
 | `0x00` | `resume` | `""` | `f22f932334792ad478ae5db7ac3f3680d347173507e29c878d61cf9fd47bde69` |
 | `0x01` | `resumed` | `""` | `7d1fac83f4b3bb68968075e699b9fc60b9a62c10ce1ed2769c0c7f1810779753` |
-| `0x02` | `offer` | `"v=0\r\n"` | `5c2e2b8e10d3f8677e0803e67b21d8bd600b6dee77885779d4ea964b562303f6` |
-| `0x03` | `answer` | `"v=0\r\n"` | `3b57c74dcf2241557ad7a8b7b0b10e7a3f2b9d085fff4e43367b7492b1cbe8c1` |
+| `0x02` | `offer` | `"v=0\r\n"` | `22579016dfb9881afcc87d96be87eaa402df3293e3bf54fa4fa21ba6ef6831d0` |
+| `0x03` | `answer` | `"v=0\r\n"` | `fac1bb8070cccf1a248d6ccb9f4c77a0adfb012c4399141d3fd04aacc3f5b608` |
 
 Negative verification cases using the positive tags above:
 
@@ -414,26 +386,19 @@ Negative verification cases using the positive tags above:
 
 ## 6. Capabilities and Advisory DNS-SD
 
-- **`policy.receive_codecs`**: unordered unique `codec_id` arrays; emits
-  `{"video":["vp8"],"audio":["opus"]}` when media init succeeded, or empty
-  arrays on init failure (cast attempts fail with terminal `generic` init
-  error). Unrecognized valid IDs are ignored; SDP is authoritative.
-- **`policy.max_video_side_px`**: optional positive `u32` snapshot of the active
-  graphics device's `max_texture_dimension_2d` (the longest video side the
-  receiver can display, matching decoded-frame `max(width, height)`
-  enforcement). The receiver omits the limit when the graphics device has not
-  reported it. The bundled browser and native senders fit oversized shares
-  within the latest limit and keep their proportions. Smaller shares stay at
-  capture resolution unless reduced for other reasons. Chromium cannot transmit
-  a 1-by-1 VP8 frame, so the browser sender reports an incompatible size for a
-  one-pixel limit. The native sender accepts it.
+The `media` list contains entries with unique positive `version` values. Each entry defines `receive_codecs` with `video` and `audio` arrays and an optional `max_resolution`. A resolution contains positive `width` and `height` in pixels. When known, `display_resolution` reports the normal unrotated desktop dimensions, and `max_resolution` reports the GPU limits independently.
+
+The sender preserves the aspect ratio while fitting both limits. It chooses the highest matching media version for both tracks. Media v1 uses VP8 video and optional Opus audio. Peers ignore unknown well-formed codec IDs. SDP controls tracks, profiles, and parameters.
+
+Peers include `media_version` in `request`, `offer`, and `answer`. A receiver can send `capabilities` to update the limits. When a change requires renegotiation, the sender makes one offer at a time inside the authenticated session. The receiver returns a matching answer or rejects an unsupported change without dropping the existing stream. The sender keeps requested audio.
+
 - **Advisory DNS-SD**: receiver advertises `_softscreen._tcp.local.` on its
   listener interface and port (instance name stripped of control/bidi chars,
   trimmed, `<= 63` UTF-8 bytes, defaulting to `Softscreen`) with TXT keys
   `pin=0`/`pin=1` and `v=1` (highest supported version in canonical positive
   decimal grammar) on every registration and PIN update. Both keys are advisory:
   missing, malformed, or stale `v` never hides receivers or alters WebSocket
-  `?v=` negotiation. Publishing omits unusable addresses (loopback, unspecified,
+  subprotocol negotiation. Publishing omits unusable addresses (loopback, unspecified,
   multicast, broadcast, IPv4-mapped IPv6, IPv6 link-local); browsing skips
   unusable endpoints, and on Linux IPv4-mapped IPv6 addresses are canonicalized
   to IPv4 before that check.
@@ -478,7 +443,7 @@ Incoming offers (browser `request` and standalone `offer`) run two stages:
 
 ### Sender Answer Validation and ICE
 
-- **Answers**: both senders reject premature or duplicate `answer` per peer.
+- **Answers**: both senders reject premature or duplicate `answer` per offer.
   Browser forbids `answer.proof` on initial cast and requires valid `0x03` proof
   on reattach before `setRemoteDescription` (invalid/missing proof sends `stop`
   and enters `pair-again` keeping capture), rejecting `\0` or `a=candidate:`
@@ -597,8 +562,8 @@ lease or entering cast recovery).
   `pair-again`, receiving an `error` on the still-open original cast socket
   whose **decoded** `code == "generic"` and exact decoded
   `message == "Lost the connection to the sender."` (independent of JSON key
-  order or whitespace) closes that old socket and keeps capture in `pair-again`
-  (pinned v1 behavior, no new error code). `access_changed` on that old socket
+  order or whitespace) closes that old socket and keeps capture in `pair-again`.
+  `access_changed` on that old socket
   closes it, updates the re-pair reason, and keeps capture; `stopped` or any
   other `error` ends the cast and releases capture. Before `pair-again` (while
   reconnecting), `stopped` or any `error` on the original socket ends capture.

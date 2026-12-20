@@ -11,6 +11,7 @@ use gstreamer_webrtc::{
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 
+use crate::pairing::{MediaCapability, ReceiveCodecs, Resolution};
 use crate::settings::PlaybackMode;
 
 mod playback;
@@ -65,12 +66,98 @@ pub(crate) fn parse_sdp(text: &str) -> Option<SDPMessage> {
 }
 
 pub(crate) struct Offer {
+    pub version: u16,
     sdp: SDPMessage,
     codecs: Vec<gst::Caps>,
 }
 
 impl Offer {
+    async fn operation(
+        webrtc: &gst::Element,
+        action: &str,
+        argument: &dyn ToValue,
+        stopped: &mut oneshot::Receiver<()>,
+    ) -> Result<Option<gst::promise::PromiseReply>> {
+        let (promise, result) = gst::Promise::new_future();
+        webrtc.emit_by_name::<()>(action, &[argument, &promise]);
+        let reply = tokio::select! {
+            biased;
+            _ = stopped => {
+                promise.interrupt();
+                return Err("Media session stopped".into());
+            }
+            result = result => result.map_err(|_| "WebRTC operation was interrupted")?,
+        };
+        if reply.as_ref().is_some_and(|s| s.has_field("error")) {
+            return Err(format!("WebRTC {action} failed").into());
+        }
+        Ok(reply)
+    }
+
+    pub(crate) fn add_tracks(&self, webrtc: &gst::Element) -> Result<()> {
+        for caps in &self.codecs {
+            webrtc
+                .emit_by_name::<Option<WebRTCRTPTransceiver>>(
+                    "add-transceiver",
+                    &[&WebRTCRTPTransceiverDirection::Recvonly, caps],
+                )
+                .ok_or("Could not add receive transceiver")?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn answer(
+        &self,
+        webrtc: &gst::Element,
+        stopped: &mut oneshot::Receiver<()>,
+    ) -> Result<WebRTCSessionDescription> {
+        let offer = WebRTCSessionDescription::new(WebRTCSDPType::Offer, self.sdp.clone());
+        Self::operation(webrtc, "set-remote-description", &offer, stopped).await?;
+        let mut answer = Self::operation(webrtc, "create-answer", &None::<gst::Structure>, stopped)
+            .await?
+            .ok_or("Missing SDP answer")?
+            .get::<WebRTCSessionDescription>("answer")?;
+        if answer.sdp().medias_len() != self.sdp.medias_len()
+            || answer.sdp().medias().any(|media| {
+                media.port() == 0 || !media.attributes().any(|attr| attr.key() == "recvonly")
+            })
+        {
+            return Err("Could not negotiate incoming video and audio tracks".into());
+        }
+        prefer_stereo(answer.sdp_mut())?;
+        ice_transports(answer.sdp())?;
+        Self::operation(webrtc, "set-local-description", &answer, stopped).await?;
+        Ok(answer)
+    }
+
+    // A live update keeps the existing ICE and DTLS transports. A fresh
+    // transport goes through session recovery.
+    pub(crate) fn can_replace(&self, current: &Self) -> bool {
+        self.codecs == current.codecs
+            && self.sdp.attribute_val("group") == current.sdp.attribute_val("group")
+            && self
+                .sdp
+                .medias()
+                .zip(current.sdp.medias())
+                .all(|(next, old)| {
+                    next.media() == old.media()
+                        && next.attribute_val("mid") == old.attribute_val("mid")
+                        && ["ice-ufrag", "ice-pwd", "fingerprint"].iter().all(|key| {
+                            next.attribute_val(key)
+                                .or_else(|| self.sdp.attribute_val(key))
+                                == old
+                                    .attribute_val(key)
+                                    .or_else(|| current.sdp.attribute_val(key))
+                        })
+                })
+    }
+
+    #[cfg(test)]
     pub(crate) fn parse(sdp: &str) -> Result<Self> {
+        Self::for_version(1, sdp)
+    }
+
+    pub(crate) fn for_version(version: u16, sdp: &str) -> Result<Self> {
         // GStreamer skips malformed lines and omits session timing from its parsed SDP.
         let mut timing = false;
         for line in sdp.lines() {
@@ -95,13 +182,24 @@ impl Offer {
         }
         let sdp = parse_sdp(sdp).ok_or(INVALID_OFFER)?;
         let codecs = offered_codecs(&sdp)?;
-        Ok(Self { sdp, codecs })
+        if !GROUPS
+            .iter()
+            .any(|group| group.version == version && group.audio.is_some() == (codecs.len() == 2))
+        {
+            return Err(IncompatibleFormat.into());
+        }
+        Ok(Self {
+            version,
+            sdp,
+            codecs,
+        })
     }
 }
 
 #[derive(Debug)]
 pub enum Signal {
-    Answer(String),
+    Answer(u16, String),
+    Rejected,
     Ice { mline: u32, candidate: String },
     Connected,
     Disconnected,
@@ -282,51 +380,38 @@ impl Pipeline {
         })
     }
 
+    async fn answer(
+        &self,
+        incoming: &Offer,
+        stopped: &mut oneshot::Receiver<()>,
+    ) -> Result<WebRTCSessionDescription> {
+        let answer = incoming.answer(&self.webrtc, stopped).await?;
+        self.playback
+            .events
+            .send(Signal::Answer(incoming.version, answer.sdp().as_text()?))?;
+        Ok(answer)
+    }
+
     async fn receive(
         &self,
-        Offer { sdp, codecs }: Offer,
-        candidates: &mut mpsc::Receiver<(u32, String)>,
+        mut current: Offer,
+        updates: &mut mpsc::Receiver<worker::Update>,
         stopped: &mut oneshot::Receiver<()>,
     ) -> Result<()> {
         self.pipeline
             .set_state(gst::State::Playing)
             .map_err(|_| "Could not start the media pipeline")?;
-        for caps in codecs {
-            self.webrtc
-                .emit_by_name::<Option<WebRTCRTPTransceiver>>(
-                    "add-transceiver",
-                    &[&WebRTCRTPTransceiverDirection::Recvonly, &caps],
-                )
-                .ok_or("Could not add receive transceiver")?;
-        }
-        let offer = WebRTCSessionDescription::new(WebRTCSDPType::Offer, sdp);
-        self.operation("set-remote-description", &offer, stopped)
-            .await?;
-        let mut answer = self
-            .operation("create-answer", &None::<gst::Structure>, stopped)
-            .await?
-            .ok_or("Missing SDP answer")?
-            .get::<WebRTCSessionDescription>("answer")?;
-        if answer.sdp().medias().any(|media| {
-            media.port() == 0 || !media.attributes().any(|attr| attr.key() == "recvonly")
-        }) {
-            return Err("Could not negotiate incoming video and audio tracks".into());
-        }
-        prefer_stereo(answer.sdp_mut())?;
+        current.add_tracks(&self.webrtc)?;
+        let answer = self.answer(&current, stopped).await?;
         let transports = ice_transports(answer.sdp())?;
         let mut ends = vec![IceEnd::Immediate; transports.len()];
-        for (media, &transport) in offer.sdp().medias().zip(&transports) {
+        for (media, &transport) in current.sdp.medias().zip(&transports) {
             for candidate in media.attributes().filter(|a| a.key() == "candidate") {
                 if let Some(value) = candidate.value() {
                     ends[transport as usize].forward(value);
                 }
             }
         }
-        self.operation("set-local-description", &answer, stopped)
-            .await?;
-        self.playback
-            .events
-            .send(Signal::Answer(answer.sdp().as_text()?))?;
         let measured = stats::measure(&self.webrtc, None, |reading| {
             self.playback.measured(reading);
         });
@@ -337,13 +422,26 @@ impl Pipeline {
                 biased;
                 _ = &mut *stopped => return Ok(()),
                 _ = self.connection_changed.notified() => self.connection_state(&mut ends)?,
-                candidate = candidates.recv() => {
-                    let Some((mline, candidate)) = candidate else { return Ok(()) };
-                    let transport = transports.get(mline as usize).ok_or("ICE candidate refers to an unknown media line")?;
-                    if ends[*transport as usize].forward(&candidate) {
-                        self.webrtc.emit_by_name::<()>("add-ice-candidate", &[transport, &candidate]);
+                update = updates.recv() => match update {
+                    None => return Ok(()),
+                    Some(worker::Update::Offer(next)) => {
+                        if !next.can_replace(&current) {
+                            self.playback.events.send(Signal::Rejected)?;
+                            continue;
+                        }
+                        self.answer(&next, stopped).await?;
+                        current = next;
                     }
-                }
+                    Some(worker::Update::Ice(mline, candidate)) => {
+                        if !crate::pairing::valid_ice(mline, &candidate, current.sdp.medias_len()) {
+                            return Err("Invalid ICE candidate".into());
+                        }
+                        let transport = &transports[mline as usize];
+                        if ends[*transport as usize].forward(&candidate) {
+                            self.webrtc.emit_by_name::<()>("add-ice-candidate", &[transport, &candidate]);
+                        }
+                    }
+                },
                 _ = &mut latency => unreachable!(),
                 never = &mut measured => match never {},
             }
@@ -402,29 +500,6 @@ impl Pipeline {
             _ => (),
         }
         Ok(())
-    }
-
-    async fn operation(
-        &self,
-        action: &str,
-        argument: &dyn ToValue,
-        stopped: &mut oneshot::Receiver<()>,
-    ) -> Result<Option<gst::promise::PromiseReply>> {
-        let (promise, result) = gst::Promise::new_future();
-        self.webrtc
-            .emit_by_name::<()>(action, &[argument, &promise]);
-        let reply = tokio::select! {
-            biased;
-            _ = stopped => {
-                promise.interrupt();
-                return Err("Media session stopped".into());
-            }
-            result = result => result.map_err(|_| "WebRTC operation was interrupted")?,
-        };
-        if reply.as_ref().is_some_and(|s| s.has_field("error")) {
-            return Err(format!("WebRTC {action} failed").into());
-        }
-        Ok(reply)
     }
 }
 
@@ -575,15 +650,65 @@ fn valid_mid(mid: &str) -> bool {
 const VIDEO_CODEC: &str = "VP8";
 const AUDIO_CODEC: &str = "OPUS";
 
-pub(crate) fn receive_codecs(available: bool) -> crate::pairing::ReceiveCodecs {
-    if available {
-        crate::pairing::ReceiveCodecs {
+struct FormatGroup {
+    version: u16,
+    video: &'static str,
+    audio: Option<&'static str>,
+}
+
+const GROUPS: &[FormatGroup] = &[
+    FormatGroup {
+        version: 1,
+        video: VIDEO_CODEC,
+        audio: Some(AUDIO_CODEC),
+    },
+    FormatGroup {
+        version: 1,
+        video: VIDEO_CODEC,
+        audio: None,
+    },
+];
+
+pub(crate) fn capabilities(max_resolution: Option<Resolution>) -> Vec<MediaCapability> {
+    vec![MediaCapability {
+        version: 1,
+        receive_codecs: ReceiveCodecs {
             video: vec![VIDEO_CODEC.to_ascii_lowercase()],
             audio: vec![AUDIO_CODEC.to_ascii_lowercase()],
-        }
-    } else {
-        Default::default()
-    }
+        },
+        max_resolution,
+    }]
+}
+
+fn compatible<'a>(
+    remote: &'a [MediaCapability],
+    groups: &[FormatGroup],
+    audio: bool,
+) -> Option<&'a MediaCapability> {
+    remote
+        .iter()
+        .filter(|m| {
+            groups.iter().any(|g| {
+                let codecs = &m.receive_codecs;
+                m.version == g.version
+                    && g.audio.is_some() == audio
+                    && codecs
+                        .video
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(g.video))
+                    && g.audio.is_none_or(|codec| {
+                        codecs
+                            .audio
+                            .iter()
+                            .any(|name| name.eq_ignore_ascii_case(codec))
+                    })
+            })
+        })
+        .max_by_key(|m| m.version)
+}
+
+pub(crate) fn select(remote: &[MediaCapability], audio: bool) -> Result<&MediaCapability> {
+    compatible(remote, GROUPS, audio).ok_or_else(|| IncompatibleFormat.into())
 }
 
 fn offered_codecs(sdp: &SDPMessage) -> Result<Vec<gst::Caps>> {
@@ -683,7 +808,11 @@ fn offered_codecs(sdp: &SDPMessage) -> Result<Vec<gst::Caps>> {
             if clock_rate <= 0 || (pt >= 96 && name.is_empty()) {
                 return Err(INVALID_OFFER.into());
             }
-            if name.eq_ignore_ascii_case(codec) && clock_rate == rate && supported.is_none() {
+            if name.eq_ignore_ascii_case(codec)
+                && clock_rate == rate
+                && supported.is_none()
+                && (kind != "audio" || structure.get::<&str>("encoding-params") == Ok("2"))
+            {
                 supported = Some(pt);
             }
         }
@@ -739,6 +868,43 @@ fn valid_fingerprint(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_selection_keeps_the_requested_tracks_in_one_group() {
+        let mut versions = capabilities(Resolution::new(1920, 1080));
+        let mut newer = capabilities(Resolution::new(3840, 2160)).pop().unwrap();
+        newer.version = 2;
+        versions.insert(0, newer);
+        let groups = [
+            FormatGroup {
+                version: 1,
+                video: "vp8",
+                audio: Some("opus"),
+            },
+            FormatGroup {
+                version: 2,
+                video: "vp8",
+                audio: None,
+            },
+            FormatGroup {
+                version: 2,
+                video: "vp8",
+                audio: Some("aac"),
+            },
+            FormatGroup {
+                version: 2,
+                video: "h264",
+                audio: Some("opus"),
+            },
+        ];
+        assert_eq!(compatible(&versions, &groups, false).unwrap().version, 2);
+        assert_eq!(compatible(&versions, &groups, true).unwrap().version, 1);
+        versions[0].receive_codecs.audio.push("aac".to_owned());
+        assert_eq!(compatible(&versions, &groups, true).unwrap().version, 2);
+        assert_eq!(select(&versions, true).unwrap().version, 1);
+        versions[1].receive_codecs.audio.clear();
+        assert!(select(&versions, true).is_err());
+    }
 
     #[test]
     fn sdp_line_limits_count_utf8_bytes() {
@@ -829,7 +995,23 @@ mod tests {
         let bundled = format!(
             "{header}a=group:BUNDLE screen sound\r\n{vp8}a=mid:screen\r\n{audio}a=mid:sound\r\n"
         );
-        check_bundle_only_answer(Offer::parse(&bundled).unwrap()).await;
+        let active = Offer::parse(&bundled).unwrap();
+        assert!(Offer::for_version(2, &bundled).is_err());
+        assert!(Offer::parse(&bundled.replace("48000/2", "48000/1")).is_err());
+        assert!(Offer::parse(&bundled).unwrap().can_replace(&active));
+        assert!(!offer.can_replace(&active));
+        assert!(
+            !Offer::parse(&bundled.replace("ice-ufrag:test", "ice-ufrag:abcd"))
+                .unwrap()
+                .can_replace(&active)
+        );
+        let video = Offer::parse(&format!(
+            "{header}a=group:BUNDLE screen\r\n{vp8}a=mid:screen\r\n"
+        ))
+        .unwrap();
+        assert!(!active.can_replace(&video));
+        assert!(!video.can_replace(&active));
+        check_bundle_only_answer(active).await;
         let partial_bundle = bundled
             .replace("BUNDLE screen sound", "BUNDLE screen")
             .replace("audio 0", "audio 9")
@@ -918,31 +1100,9 @@ mod tests {
             .build()
             .unwrap();
         peer.set_state(gst::State::Playing).unwrap();
-        for caps in offer.codecs {
-            peer.emit_by_name::<Option<WebRTCRTPTransceiver>>(
-                "add-transceiver",
-                &[&WebRTCRTPTransceiverDirection::Recvonly, &caps],
-            )
-            .unwrap();
-        }
-        let operation = async |name: &str, argument: &dyn ToValue| {
-            let (promise, result) = gst::Promise::new_future();
-            peer.emit_by_name::<()>(name, &[argument, &promise]);
-            let reply = tokio::time::timeout(std::time::Duration::from_secs(5), result)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(!reply.as_ref().is_some_and(|s| s.has_field("error")));
-            reply
-        };
-        let offer = WebRTCSessionDescription::new(WebRTCSDPType::Offer, offer.sdp);
-        operation("set-remote-description", &offer).await;
-        let answer = operation("create-answer", &None::<gst::Structure>)
-            .await
-            .unwrap()
-            .get::<WebRTCSessionDescription>("answer")
-            .unwrap();
-        operation("set-local-description", &answer).await;
+        let (_stop, mut stopped) = oneshot::channel();
+        offer.add_tracks(&peer).unwrap();
+        let answer = offer.answer(&peer, &mut stopped).await.unwrap();
         peer.set_state(gst::State::Null).unwrap();
         assert_eq!(answer.sdp().medias_len(), 2);
         assert!(

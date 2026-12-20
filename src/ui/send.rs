@@ -19,6 +19,7 @@ use crate::platform::Shell;
 use crate::platform::casting::{Cancelled, Capabilities, Error, SourceKind, prepare};
 use crate::sender::{Admission, Decision, PairError, PinChallenge, Status};
 use crate::settings::Pin;
+use crate::tv::{Destination, Protocol, Target as TvTarget};
 use crate::{platform, sender};
 
 const WRONG_PIN: &str = "That PIN is not correct. Check the receiver's screen.";
@@ -35,6 +36,11 @@ const EXTEND: &str = "\u{E464}";
 
 enum Request {
     Sources,
+    Resolve {
+        host: String,
+        nearby: Vec<NearbyReceiver>,
+        local: Option<SocketAddr>,
+    },
     /// Asks the receiver at `endpoint` whether it needs its PIN, and pairs
     /// at once when it does not. `local` is this app's own receiver
     /// address, which the receiver must not resolve to.
@@ -48,12 +54,13 @@ enum Request {
     },
     Cast {
         target: Target,
-        admission: Admission,
+        destination: Destination,
         decisions: mpsc::UnboundedReceiver<Decision>,
     },
 }
 
 enum Reply {
+    Resolved(Vec<NearbyReceiver>),
     Sources(Capabilities),
     /// Admission to the receiver, and whether its PIN was verified for it.
     Paired {
@@ -74,6 +81,7 @@ enum Reply {
 impl Request {
     fn label(&self) -> &'static str {
         match self {
+            Self::Resolve { .. } => "Finding casting protocols",
             Self::Sources => "Checking capture sources",
             Self::Connect { .. } => "Contacting the receiver",
             Self::Pair { .. } => "Checking the PIN",
@@ -94,6 +102,16 @@ impl Request {
                     prepare(&mut stopped, platform::send::capabilities()).await?,
                 ))
             }
+            Self::Resolve {
+                host,
+                nearby,
+                local,
+            } => prepare(
+                &mut stopped,
+                crate::discovery::resolve(&host, &nearby, local),
+            )
+            .await
+            .map(Reply::Resolved),
             Self::Connect { endpoint, local } => {
                 prepare(&mut stopped, async {
                     paired(
@@ -131,7 +149,7 @@ impl Request {
             }
             Self::Cast {
                 target,
-                admission,
+                destination,
                 decisions,
             } => {
                 let status = |status| {
@@ -139,7 +157,7 @@ impl Request {
                 };
                 platform::cast_to(
                     window,
-                    admission,
+                    destination,
                     target.kind,
                     target.audio,
                     stopped,
@@ -345,9 +363,9 @@ enum Pairing {
         challenge: PinChallenge,
         error: Option<&'static str>,
     },
-    /// Admitted, and whether the receiver's PIN was verified for it.
+    Choose(Vec<NearbyReceiver>),
     Paired {
-        admission: Admission,
+        destination: Destination,
         verified: bool,
     },
 }
@@ -515,6 +533,30 @@ impl SendPanel {
         }
         match &mut self.pairing {
             Pairing::None => self.address(ui, shell),
+            Pairing::Choose(routes) => {
+                super::title(
+                    ui,
+                    if routes.len() == 1 {
+                        "Confirm DLNA Streaming"
+                    } else {
+                        "Choose a Casting Protocol"
+                    },
+                );
+                muted(ui, &self.receiver);
+                let mut selected = None;
+                super::list(ui, |ui| {
+                    for route in routes.iter() {
+                        if protocol_row(ui, route, routes) {
+                            selected = Some(route.clone());
+                        }
+                    }
+                });
+                if let Some(route) = selected {
+                    self.select_route(route);
+                } else if action(ui, "Back", Emphasis::Secondary).clicked() {
+                    self.unpair();
+                }
+            }
             Pairing::Pin { challenge, error } => {
                 super::title(ui, PIN_REQUIRED);
                 note(ui, &self.message);
@@ -566,16 +608,16 @@ impl SendPanel {
                 .filter(|nearby| Some(nearby.address) != own)
             {
                 empty = false;
-                if nearby_row(ui, receiver) {
-                    picked = Some(receiver.address);
+                if nearby_row(ui, receiver, &self.nearby) {
+                    picked = Some(receiver.clone());
                 }
             }
             if empty {
                 empty_row(ui, "No receivers found yet");
             }
         });
-        if let Some(address) = picked {
-            self.connect(format!("https://{address}"), own);
+        if let Some(route) = picked {
+            self.select_route(route);
             return;
         }
         let label = super::heading(ui, "Receiver Address");
@@ -587,7 +629,7 @@ impl SendPanel {
             let beside = if mobile { "Paste" } else { "Connect" };
             let width = ui.available_width() - super::action_width(ui, beside) - super::ACTION_GAP;
             let edit =
-                egui::TextEdit::singleline(&mut self.endpoint).hint_text("IP address or host:port");
+                egui::TextEdit::singleline(&mut self.endpoint).hint_text("Hostname or IP address");
             let field = super::field(ui, edit, width, false).labelled_by(label.id);
             connect |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if mobile {
@@ -614,9 +656,61 @@ impl SendPanel {
             Err(error) if !self.endpoint.trim().is_empty() => {
                 muted(ui, &error.to_string());
             }
-            Ok(_) if connect => self.connect(self.endpoint.trim().to_owned(), own),
+            Ok(_) if connect => {
+                let input = self.endpoint.trim().to_owned();
+                if let Some(host) = sender::manual_host(&input) {
+                    self.message.clear();
+                    self.receiver = input;
+                    self.request = Some(Request::Resolve {
+                        host,
+                        local: own,
+                        nearby: self.nearby.clone(),
+                    });
+                } else {
+                    self.connect(input, own);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn resolved(&mut self, mut routes: Vec<NearbyReceiver>) {
+        let airplay = routes.iter().any(|r| r.protocol == Protocol::AirPlay);
+        routes.retain(|r| r.protocol != Protocol::AirPlay);
+        match routes.as_slice() {
+            [] => {
+                self.message = if airplay {
+                    "AirPlay screen mirroring is unavailable."
+                } else {
+                    "No compatible receiver found."
+                }
+                .into()
+            }
+            [route] if !matches!(route.protocol, Protocol::Dlna { .. }) => {
+                self.select_route(routes.remove(0));
+            }
+            _ => self.pairing = Pairing::Choose(routes),
+        }
+    }
+
+    fn select_route(&mut self, route: NearbyReceiver) {
+        self.unpair();
+        self.message.clear();
+        let address = route.address;
+        self.receiver = format!("{} ({address})", route.name);
+        let target = match route.protocol {
+            Protocol::Softscreen => return self.connect(format!("https://{address}"), self.own),
+            Protocol::GoogleCast => TvTarget::GoogleCast(address),
+            Protocol::Dlna { location } => TvTarget::Dlna { address, location },
+            Protocol::AirPlay => {
+                self.message = "AirPlay screen mirroring is unavailable.".into();
+                return;
+            }
+        };
+        self.pairing = Pairing::Paired {
+            destination: Destination::Tv(target),
+            verified: false,
+        };
     }
 
     /// Asks the receiver at `endpoint` how it admits casts, with `own` the
@@ -667,7 +761,7 @@ impl SendPanel {
             .inner;
         if start.is_some()
             && let Some(kind) = self.selected
-            && let Pairing::Paired { admission, .. } = std::mem::take(&mut self.pairing)
+            && let Pairing::Paired { destination, .. } = std::mem::take(&mut self.pairing)
         {
             let (decide, decisions) = mpsc::unbounded_channel();
             self.message.clear();
@@ -678,7 +772,7 @@ impl SendPanel {
                     audio: self.audio,
                     decide,
                 },
-                admission,
+                destination,
                 decisions,
             });
         }
@@ -778,7 +872,11 @@ impl SendPanel {
                     Some(worker) => worker.pairing,
                     None => matches!(
                         self.request,
-                        Some(Request::Connect { .. } | Request::Pair { .. })
+                        Some(
+                            Request::Resolve { .. }
+                                | Request::Connect { .. }
+                                | Request::Pair { .. }
+                        )
                     ),
                 };
                 // The sender ends its one-sentence reports with a period,
@@ -843,7 +941,11 @@ impl SendPanel {
     /// Checks the entered address, which names the receiver by number or by
     /// a host name looked up on Connect. A number cannot be `own`.
     fn destination(&self, own: Option<SocketAddr>) -> Result<Option<SocketAddr>, Error> {
-        let addr = sender::validate_endpoint(&self.endpoint)?;
+        let addr = match sender::validate_endpoint(&self.endpoint) {
+            Ok(addr) => addr,
+            Err(_) if sender::manual_host(&self.endpoint).is_some() => None,
+            Err(error) => return Err(error),
+        };
         if addr.is_some() && addr == own {
             return Err("Enter another receiver's address.".into());
         }
@@ -882,7 +984,10 @@ impl SendPanel {
             self.sources = None;
         }
         let label = request.label();
-        let pairing = matches!(request, Request::Connect { .. } | Request::Pair { .. });
+        let pairing = matches!(
+            request,
+            Request::Resolve { .. } | Request::Connect { .. } | Request::Pair { .. }
+        );
         let status = proxy.clone();
         let done = proxy.clone();
         match Worker::spawn(
@@ -958,6 +1063,7 @@ impl SendPanel {
             return;
         }
         match result {
+            Ok(Reply::Resolved(routes)) => self.resolved(routes),
             Ok(Reply::Sources(sources)) => {
                 if self
                     .selected
@@ -974,7 +1080,7 @@ impl SendPanel {
             }) => {
                 self.pin.clear();
                 self.pairing = Pairing::Paired {
-                    admission,
+                    destination: Destination::Softscreen(admission),
                     verified,
                 };
             }
@@ -1009,7 +1115,7 @@ impl SendPanel {
     pub fn pair(&mut self, endpoint: &str) {
         self.receiver = endpoint.into();
         self.pairing = Pairing::Paired {
-            admission: Admission::for_test(endpoint),
+            destination: Destination::Softscreen(Admission::for_test(endpoint)),
             verified: false,
         };
     }
@@ -1092,11 +1198,12 @@ fn target_row(ui: &mut egui::Ui, receiver: &str, verified: bool, change: bool) -
             let font = style.resolve(ui.style());
             ui.painter().layout(text.into(), font, color, width)
         };
-        let address = layout(
-            &super::short_address(receiver),
-            egui::TextStyle::Body,
-            super::TEXT,
-        );
+        let shown = if sender::manual_host(receiver).is_some() {
+            receiver.to_owned()
+        } else {
+            super::short_address(receiver)
+        };
+        let address = layout(&shown, egui::TextStyle::Body, super::TEXT);
         let check = layout("PIN verified", egui::TextStyle::Small, super::ACCENT);
         let mut height = address.size().y;
         if verified {
@@ -1104,7 +1211,6 @@ fn target_row(ui: &mut egui::Ui, receiver: &str, verified: bool, change: bool) -
         }
         let size = egui::vec2(ui.available_width(), height.max(36.0));
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let shown = super::short_address(receiver);
         response.widget_info(|| {
             let label = if verified {
                 format!("{shown}, PIN verified")
@@ -1143,10 +1249,37 @@ fn target_row(ui: &mut egui::Ui, receiver: &str, verified: bool, change: bool) -
     row.inner
 }
 
-/// Shows a nearby receiver's name over its address, with a lock when it
-/// asks for a PIN, as one control. Returns whether it was chosen.
-fn nearby_row(ui: &mut egui::Ui, receiver: &NearbyReceiver) -> bool {
-    let address = receiver.address.to_string();
+fn route_address(receiver: &NearbyReceiver, routes: &[NearbyReceiver]) -> String {
+    if let Protocol::Dlna { location } = &receiver.protocol
+        && routes.iter().any(|other| {
+            other.address == receiver.address
+                && other.name == receiver.name
+                && matches!(&other.protocol, Protocol::Dlna { location: url } if url != location)
+        })
+    {
+        return location.clone();
+    }
+    receiver.address.to_string()
+}
+
+fn protocol_row(ui: &mut egui::Ui, receiver: &NearbyReceiver, routes: &[NearbyReceiver]) -> bool {
+    let detail = format!("{}  {}", receiver.name, route_address(receiver, routes));
+    receiver_row(ui, receiver, receiver.protocol.label(), &detail)
+}
+
+fn nearby_row(ui: &mut egui::Ui, receiver: &NearbyReceiver, routes: &[NearbyReceiver]) -> bool {
+    let detail = format!(
+        "{}  {}",
+        receiver.protocol.label(),
+        route_address(receiver, routes)
+    );
+    ui.add_enabled_ui(receiver.protocol != Protocol::AirPlay, |ui| {
+        receiver_row(ui, receiver, &receiver.name, &detail)
+    })
+    .inner
+}
+
+fn receiver_row(ui: &mut egui::Ui, receiver: &NearbyReceiver, title: &str, address: &str) -> bool {
     let margin = egui::vec2(10.0, 8.0);
     let lock_width = if receiver.require_pin {
         14.0 + 12.0
@@ -1158,15 +1291,15 @@ fn nearby_row(ui: &mut egui::Ui, receiver: &NearbyReceiver) -> bool {
         let font = style.resolve(ui.style());
         ui.painter().layout(text.into(), font, color, width)
     };
-    let name = layout(&receiver.name, egui::TextStyle::Body, super::TEXT);
-    let small = layout(&address, egui::TextStyle::Small, super::WEAK);
+    let name = layout(title, egui::TextStyle::Body, super::TEXT);
+    let small = layout(address, egui::TextStyle::Small, super::WEAK);
     let height = name.size().y + 1.0 + small.size().y;
     let size = egui::vec2(ui.available_width(), height + 2.0 * margin.y);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let label = if receiver.require_pin {
-        format!("{}, {address}, {PIN_REQUIRED}", receiver.name)
+        format!("{title}, {address}, {PIN_REQUIRED}")
     } else {
-        format!("{}, {address}", receiver.name)
+        format!("{title}, {address}")
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     let fill = ui.style().interact(&response).weak_bg_fill;
@@ -1541,8 +1674,8 @@ mod tests {
                         .accept(stream)
                         .await
                         .unwrap();
-                    let mut ws = tokio_tungstenite::accept_async(tls).await.unwrap();
-                    ws.send(Message::text(r#"{"type":"policy","version":1,"require_pin":true,"receive_codecs":{"video":["vp8"],"audio":["opus"]}}"#))
+                    let mut ws = tokio_tungstenite::accept_hdr_async(tls, crate::pairing::select_test_protocol).await.unwrap();
+                    ws.send(Message::text(r#"{"type":"policy","app_version":"0.0.0","version":1,"require_pin":true,"media":[{"version":1,"receive_codecs":{"video":["vp8"],"audio":["opus"]}}]}"#))
                         .await
                         .unwrap();
                     ws
@@ -1744,6 +1877,7 @@ mod tests {
 
     fn nearby(name: &str, address: &str, require_pin: bool) -> NearbyReceiver {
         NearbyReceiver {
+            protocol: Protocol::Softscreen,
             name: name.into(),
             address: address.parse().unwrap(),
             require_pin,
@@ -1779,10 +1913,13 @@ mod tests {
             assert!(!drawn.has("No receivers found yet"));
             // The app's own receiver is not a choice.
             assert!(!drawn.has("This device") && !drawn.has("192.0.2.88:8443"));
-            let (open, open_address) = (drawn.at("Living Room"), drawn.at("192.0.2.31:8443"));
+            let (open, open_address) = (
+                drawn.at("Living Room"),
+                drawn.at("Softscreen  192.0.2.31:8443"),
+            );
             let (room, room_address) = (
                 drawn.at("Meeting Room Display"),
-                drawn.at("[2001:db8::5]:8443"),
+                drawn.at("Softscreen  [2001:db8::5]:8443"),
             );
             assert!(open.bottom() <= open_address.top() && open_address.left() == open.left());
             assert!(open_address.bottom() < room.top() && room.bottom() <= room_address.top());
@@ -1823,7 +1960,7 @@ mod tests {
 
         // An open-looking receiver that now asks for its PIN gets PIN entry.
         let pos = draw(&ctx, &mut panel, vec![])
-            .at("192.0.2.31:8443")
+            .at("Softscreen  192.0.2.31:8443")
             .center();
         let button = |pressed| egui::Event::PointerButton {
             pos,
@@ -1918,7 +2055,7 @@ mod tests {
             .collect();
         assert_eq!(
             focused,
-            ["Meeting Room Display, 192.0.2.31:62374, PIN Required"]
+            ["Meeting Room Display, Softscreen  192.0.2.31:62374, PIN Required"]
         );
         pass(&mut panel, vec![key(Key::Enter)]);
         // The row and Connect both name the default port.
@@ -1955,7 +2092,7 @@ mod tests {
             events
         };
         pass(&mut panel, vec![]);
-        let last = "Room 65, [2001:db8::41]:8443";
+        let last = "Room 65, Softscreen  [2001:db8::41]:8443";
         let reached = (0..130).any(|_| {
             pass(&mut panel, vec![key(Key::Tab)]).iter().any(|event| {
                 matches!(event, egui::output::OutputEvent::FocusGained(info)
@@ -1997,7 +2134,11 @@ mod tests {
                 .collect();
             output.drop_without_applying_deltas();
             let rect = |label: &str| texts.iter().find(|(text, _)| text == label).unwrap().1;
-            let (shown, lock, at) = (rect(name), rect(LOCK), rect(address));
+            let (shown, lock, at) = (
+                rect(name),
+                rect(LOCK),
+                rect(&format!("Softscreen  {address}")),
+            );
             for drawn in [shown, lock, at, rect("Connect")] {
                 assert!(
                     drawn.left() >= 0.0 && drawn.right() <= width,
@@ -2009,6 +2150,108 @@ mod tests {
                 "{width}"
             );
         }
+    }
+
+    #[test]
+    fn manual_discovery_asks_before_pairing_when_several_protocols_match() {
+        let ctx = egui::Context::default();
+        super::super::theme(&ctx);
+        let mut panel = SendPanel::default();
+        let screen = nearby("Room", "192.0.2.31:62374", true);
+        let cast = NearbyReceiver {
+            protocol: Protocol::GoogleCast,
+            ..nearby("Room", "192.0.2.31:8009", false)
+        };
+        panel.set_nearby(vec![cast.clone()], Some(own()));
+        panel.pasted(Ok("screen.example".into()));
+        press(&ctx, &mut panel, "Connect");
+        assert!(
+            matches!(&panel.request, Some(Request::Resolve { host, nearby, local })
+            if host == "screen.example" && nearby == std::slice::from_ref(&cast) && *local == Some(own()))
+        );
+        answer(&mut panel, Reply::Resolved(vec![screen, cast]));
+        assert!(!panel.browsing());
+        assert!(panel.request.is_none());
+        let drawn = draw(&ctx, &mut panel, vec![]);
+        assert!(drawn.has("Google Cast") && drawn.has("Softscreen"));
+        press(&ctx, &mut panel, "Google Cast");
+        assert!(matches!(panel.pairing, Pairing::Paired {
+            destination: Destination::Tv(TvTarget::GoogleCast(address)), ..
+        } if address == "192.0.2.31:8009".parse().unwrap()));
+        panel.offer_sources();
+        panel.selected = Some(SourceKind::Screen);
+        press(&ctx, &mut panel, "Start Sharing");
+        assert!(matches!(
+            panel.request,
+            Some(Request::Cast {
+                destination: Destination::Tv(TvTarget::GoogleCast(_)),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn manual_discovery_auto_connects_only_to_a_single_usable_route() {
+        let ctx = egui::Context::default();
+        super::super::theme(&ctx);
+        let mut panel = SendPanel::default();
+        panel.pasted(Ok("192.0.2.31".into()));
+        press(&ctx, &mut panel, "Connect");
+        assert!(matches!(panel.request, Some(Request::Resolve { .. })));
+        answer(&mut panel, Reply::Resolved(vec![]));
+        assert!(panel.browsing());
+        assert_eq!(panel.message, "No compatible receiver found.");
+
+        let screen = nearby("Room", "192.0.2.31:62374", false);
+        let airplay = NearbyReceiver {
+            protocol: Protocol::AirPlay,
+            ..screen.clone()
+        };
+        panel.resolved(vec![airplay, screen]);
+        assert!(
+            matches!(&panel.request, Some(Request::Connect { endpoint, .. })
+            if endpoint == "https://192.0.2.31:62374")
+        );
+    }
+
+    #[test]
+    fn dlna_routes_with_the_same_name_and_port_show_distinct_locations() {
+        let routes = ["first", "second"].map(|path| NearbyReceiver {
+            protocol: Protocol::Dlna {
+                location: format!("http://192.0.2.31/{path}"),
+            },
+            ..nearby("Room", "192.0.2.31:80", false)
+        });
+        assert_ne!(
+            route_address(&routes[0], &routes),
+            route_address(&routes[1], &routes)
+        );
+    }
+
+    #[test]
+    fn a_sole_dlna_match_still_requires_consent() {
+        let ctx = egui::Context::default();
+        super::super::theme(&ctx);
+        let mut panel = SendPanel::default();
+        let route = NearbyReceiver {
+            protocol: Protocol::Dlna {
+                location: "http://192.0.2.31/description.xml".into(),
+            },
+            ..nearby("Room", "192.0.2.31:80", false)
+        };
+        panel.resolved(vec![route.clone()]);
+        assert!(!panel.can_cast());
+        press(&ctx, &mut panel, "Back");
+        assert!(panel.browsing());
+        panel.resolved(vec![route.clone()]);
+        press(&ctx, &mut panel, route.protocol.label());
+        assert!(matches!(
+            panel.pairing,
+            Pairing::Paired {
+                destination: Destination::Tv(TvTarget::Dlna { .. }),
+                ..
+            }
+        ));
     }
 
     #[test]

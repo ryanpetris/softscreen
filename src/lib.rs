@@ -17,6 +17,7 @@ mod scale;
 mod sender;
 mod server;
 mod settings;
+mod tv;
 mod ui;
 mod web;
 
@@ -111,6 +112,7 @@ struct App<T> {
     /// Dropped before `clipboard` so `clipboard`'s display handle stays alive
     /// until `egui` tears down its Wayland clipboard worker.
     renderer: Option<Renderer>,
+    refresh_display: bool,
     clipboard: Option<clipboard::Clipboard>,
     modifiers: ModifiersState,
     occluded: bool,
@@ -191,9 +193,11 @@ impl<T> ApplicationHandler<Event> for App<T> {
                     }
                     renderer.window.set_visible(true);
                 }
+                self.refresh_display = true;
+                let side = renderer.max_video_side_px();
                 self.ui
                     .access
-                    .set_video_limit(std::num::NonZeroU32::new(renderer.max_video_side_px()));
+                    .set_video_limits(pairing::Resolution::new(side, side), None);
                 self.renderer = Some(renderer);
                 self.occluded = false;
                 #[cfg(target_os = "android")]
@@ -211,7 +215,7 @@ impl<T> ApplicationHandler<Event> for App<T> {
     fn suspended(&mut self, _: &ActiveEventLoop) {
         #[cfg(target_os = "android")]
         self.set_foreground(false);
-        self.ui.access.set_video_limit(None);
+        self.ui.access.set_video_limits(None, None);
         self.renderer = None;
         self.redraw_at = None;
         self.ui.forget_input();
@@ -327,6 +331,17 @@ impl<T> ApplicationHandler<Event> for App<T> {
         }
         let ui = &mut self.ui;
         let window = renderer.window.clone();
+        #[cfg(not(target_os = "android"))]
+        if matches!(
+            event,
+            WindowEvent::Moved(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            // Winit updates its current monitor after dispatching the move.
+            self.refresh_display = true;
+            window.request_redraw();
+        }
         let mut redraw = false;
         let mut unhandled_escape = false;
         let keyboard_input = matches!(event, WindowEvent::KeyboardInput { .. });
@@ -519,6 +534,16 @@ impl<T> ApplicationHandler<Event> for App<T> {
                 }
             }
             WindowEvent::RedrawRequested if !self.occluded => {
+                if std::mem::take(&mut self.refresh_display) {
+                    let side = renderer.max_video_side_px();
+                    #[cfg(not(target_os = "android"))]
+                    let display = platform::display::resolution(&window)
+                        .and_then(|(width, height)| pairing::Resolution::new(width, height));
+                    #[cfg(target_os = "android")]
+                    let display = None;
+                    ui.access
+                        .set_video_limits(pairing::Resolution::new(side, side), display);
+                }
                 let mut assignment_check = None;
                 if ui.browsing_nearby() {
                     let nearby = self
@@ -830,6 +855,7 @@ fn run_app<T>(
         clipboard,
         modifiers: ModifiersState::empty(),
         renderer: None,
+        refresh_display: true,
         occluded: false,
         discovery,
         local_receiver: None,

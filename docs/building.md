@@ -5,6 +5,7 @@ This guide explains how to compile Softscreen from source and build release pack
 ## Contents
 
 - [Web Sender Prerequisites](#web-sender-prerequisites)
+- [TV Streaming Plugins](#tv-streaming-plugins)
 - [Linux](#linux)
 - [Windows](#windows)
 - [macOS](#macos)
@@ -21,6 +22,10 @@ npm --prefix web ci
 ```
 
 Containerized Linux package builds run this step automatically. See [web/README.md](../web/README.md) for standalone web sender commands.
+
+## TV Streaming Plugins
+
+Google Cast uses VP8 and Opus. DLNA video requires `mpegtsmux`, `h264parse`, and either `openh264enc` or `x264enc`. DLNA audio requires `aacparse` and either `fdkaacenc` or `voaacenc`. Both TV backends use `videorate`.
 
 ## Linux
 

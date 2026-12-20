@@ -7,11 +7,13 @@ license = "MIT"
 repository = "https://github.com/ryanpetris/softscreen"
 
 [dependencies]
+aes = "0.9"
 audioadapter-buffers = "5.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 axum-server = "0.9"
 bytemuck = "1"
 cpal = "0.18"
+ctr = "0.10"
 data-encoding = "2"
 egui = "0.37"
 egui-wgpu = { version = "0.37", default-features = false }
@@ -22,29 +24,42 @@ gstreamer-app = "0.25"
 gstreamer-rtp = "0.25"
 gstreamer-video = "0.25"
 gstreamer-webrtc = { version = "0.25", features = ["v1_20"] }
+hickory-proto = { version = "0.26", default-features = false, features = ["std", "mdns"] }
+httparse = "1"
 hyper-util = { version = "0.1", default-features = false, features = ["server-auto", "service", "tokio"] }
 if-addrs = { version = "0.15", features = ["link-local"] }
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 opaque-ke = { version = "=5.0.0-pre.0", default-features = false, features = ["ristretto255"] }
 pem = "4"
 png = "0.18"
 pollster = "1"
-rcgen = { version = "0.14", features = ["x509-parser"] }
+prost = "0.14"
+quick-xml = { version = "0.39", features = ["serialize"] }
 rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
+rcgen = { version = "0.14", features = ["x509-parser"] }
+reqwest = { version = "0.13", default-features = false }
 ring = "0.17"
+rtcp-types = "0.3"
+rtp-types = "0.2"
 rtrb = "0.4"
 rubato = { version = "5.1", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-webpki = { version = "0.103", features = ["ring"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+ssdp-client = "2.1"
 subtle = "2.6"
 tempfile = "3"
 time = "0.3"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false }
+tokio-stream = "0.1"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tokio-util = { version = "0.7", features = ["codec"] }
 toml = "1.2"
 tower-layer = "0.3"
+url = "2"
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 winit = "0.30.13"
 x509-parser = { version = "0.18", features = ["verify"] }
@@ -67,9 +82,6 @@ android-activity = { version = "0.6", features = ["native-activity"] }
 cpal = { version = "0.18", features = ["realtime"] }
 jni = "0.22"
 winit = { version = "0.30.13", features = ["android-native-activity"] }
-
-[target.'cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))'.dependencies]
-mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18", features = ["pipewire"] }

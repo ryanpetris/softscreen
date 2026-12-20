@@ -121,7 +121,8 @@ pub struct Status {
 /// Live receiver policy. A revision identifies the policy used for admission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccessPolicy {
-    pub(crate) max_video_side_px: Option<std::num::NonZeroU32>,
+    pub(crate) display_resolution: Option<crate::pairing::Resolution>,
+    pub(crate) max_resolution: Option<crate::pairing::Resolution>,
     pin: Option<Pin>,
     revision: u64,
 }
@@ -131,7 +132,8 @@ impl AccessPolicy {
         Self {
             pin,
             revision: 0,
-            max_video_side_px: None,
+            display_resolution: None,
+            max_resolution: None,
         }
     }
 

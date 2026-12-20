@@ -27,8 +27,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential libasound2-dev \
             libclang-dev libpipewire-0.3-dev linux-libc-dev pkg-config \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-nice
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-nice \
+            gstreamer1.0-tools gstreamer1.0-pipewire
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Check GStreamer plugins
+        run: python3 tools/check_gstreamer.py
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check the sender
         run: |

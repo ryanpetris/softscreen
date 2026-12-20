@@ -1,6 +1,7 @@
 use super::{rgba, status_parts};
 use crate::platform::casting::{Capture, Error};
 use crate::sender::{Admission, Decision};
+use crate::tv::Destination;
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::AppSrc;
 use jni::{
@@ -86,7 +87,7 @@ impl Drop for CaptureGuard {
     }
 }
 
-fn start(service: Service, admission: Admission, audio: bool) -> Result<(), Error> {
+fn start(service: Service, destination: Destination, audio: bool) -> Result<(), Error> {
     gst::init()?;
     let video = source(2)?;
     let audio = audio.then(|| source(5)).transpose()?;
@@ -131,8 +132,8 @@ fn start(service: Service, admission: Admission, audio: bool) -> Result<(), Erro
                         _source: source,
                     }),
                 };
-                runtime.block_on(crate::sender::cast(
-                    admission,
+                runtime.block_on(crate::tv::cast(
+                    destination,
                     capture,
                     stopped,
                     decisions,
@@ -155,23 +156,31 @@ extern "system" fn Java_dev_petris_softscreen_ProjectionService_startSender<'a>(
     mut env: EnvUnowned<'a>,
     this: JObject<'a>,
     id: i64,
-    admission: JString<'a>,
+    destination: JString<'a>,
     socket: i32,
     audio: bool,
 ) -> JString<'a> {
-    // Java detaches this descriptor from its ParcelFileDescriptor.
-    let socket = unsafe { OwnedFd::from_raw_fd(socket) };
+    // Java detaches the Softscreen socket and passes -1 for a TV.
+    let socket = (socket >= 0).then(|| unsafe { OwnedFd::from_raw_fd(socket) });
     env.with_env(|env| -> jni::errors::Result<_> {
         let service = Service {
             vm: env.get_java_vm()?,
             object: env.new_global_ref(&this)?,
             id,
         };
-        let encoded = zeroize::Zeroizing::new(admission.try_to_string(env)?);
-        let Ok(admission) = Admission::from_android_transfer(&encoded, socket) else {
-            return env.new_string("The cast admission is invalid.");
+        let encoded = zeroize::Zeroizing::new(destination.try_to_string(env)?);
+        let destination = if let Some(socket) = socket {
+            let Ok(admission) = Admission::from_android_transfer(&encoded, socket) else {
+                return env.new_string("The cast admission is invalid.");
+            };
+            Destination::Softscreen(admission)
+        } else {
+            let Ok(target) = serde_json::from_str(&encoded) else {
+                return env.new_string("The TV destination is invalid.");
+            };
+            Destination::Tv(target)
         };
-        match start(service, admission, audio) {
+        match start(service, destination, audio) {
             Ok(()) => Ok(JString::null()),
             Err(e) => env.new_string(e.to_string()),
         }

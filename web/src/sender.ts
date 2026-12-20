@@ -1,16 +1,24 @@
 // Node runs this file directly for the tests, which needs the extension.
 import { type CastStats, Meter } from "./stats.ts";
 
+declare const __APP_VERSION__: string;
+type Resolution = { width: number; height: number };
+type Capabilities = {
+  display_resolution?: Resolution;
+  media: { version: number; receive_codecs: { video: string[]; audio: string[] }; max_resolution?: Resolution }[];
+};
+type Configuration = Resolution & { version: number };
 type Ice = { type: "ice"; mline: number; candidate: string };
-type ClientMessage = Ice | { type: "stop" } | { type: "request"; sdp: string }
-  | { type: "offer"; sdp: string; proof: string }
+type ClientMessage = Ice | { type: "hello"; app_version: string } | { type: "stop" } | { type: "request"; media_version: number; sdp: string }
+  | { type: "offer"; media_version: number; sdp: string; proof?: string }
   | { type: "pair"; pin?: string } | { type: "resume"; proof: string };
 type ServerMessage = Ice | { type: "stopped" | "wrong_pin" | "pin_required" | "access_changed" }
   | { type: "busy"; reason: string }
-  | { type: "policy"; version: number; require_pin: boolean; max_video_side_px?: number; challenge: string }
+  | ({ type: "policy"; app_version: string; version: number; require_pin: boolean; challenge: string } & Capabilities)
+  | ({ type: "capabilities" } & Capabilities) | { type: "rejected" }
   | { type: "paired"; require_pin: boolean }
   | { type: "granted"; resume_key: string } | { type: "resumed"; proof: string }
-  | { type: "answer"; sdp: string; proof?: string } | { type: "error"; code: string; message: string };
+  | { type: "answer"; media_version: number; sdp: string; proof?: string } | { type: "error"; code: string; message: string };
 
 export type SenderPhase = "idle" | "connecting" | "pin" | "pairing" | "ready" | "picking"
   | "negotiating" | "sharing" | "reconnecting" | "pair-again";
@@ -27,7 +35,9 @@ export type SenderState = {
 const recoveryTimeout = 30_000;
 const statsInterval = 1_000;
 const recoveryTimeoutMessage = "Lost the connection to the sender.";
-const protocolVersion = 1;
+const signalingVersions = [1];
+const mediaVersions = [1];
+const protocol = (version: number) => "softscreen.v" + version;
 const messageLimit = 128 * 1024;
 const iceQueueLimit = 256;
 const candidateLimit = 8192;
@@ -54,6 +64,37 @@ const isHex = (value: unknown) => typeof value === "string" && hex64.test(value)
 const isCodecs = (value: unknown) => isObject(value) && only(value, "video", "audio") &&
   [value.video, value.audio].every(ids => Array.isArray(ids) && new Set(ids).size === ids.length &&
     ids.every(id => typeof id === "string" && codecId.test(id)));
+
+const versionNumber = (value: unknown) =>
+  typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 65535;
+const resolution = (value: unknown) => value === undefined ||
+  (isObject(value) && only(value, "width", "height") && [value.width, value.height].every(
+    n => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 0xffff_ffff,
+  ));
+
+function capabilities(message: Record<string, unknown>) {
+  const media = message.media;
+  return resolution(message.display_resolution) && Array.isArray(media) &&
+    media.every(m => isObject(m) && only(m, "version", "receive_codecs", "max_resolution") &&
+      versionNumber(m.version) && isCodecs(m.receive_codecs) && resolution(m.max_resolution)) &&
+    new Set(media.map(m => m.version)).size === media.length;
+}
+
+function selectMedia(policy: Capabilities, audio: boolean): Configuration {
+  const selected = policy.media.filter(m => mediaVersions.includes(m.version) && m.receive_codecs.video.includes("vp8") &&
+    (!audio || m.receive_codecs.audio.includes("opus"))).sort((a, b) => b.version - a.version)[0];
+  if (!selected) throw new Error(errorCopy.get("incompatible_format"));
+  const limit = (axis: keyof Resolution) => Math.min(unlimitedSide,
+    policy.display_resolution?.[axis] ?? unlimitedSide, selected.max_resolution?.[axis] ?? unlimitedSide);
+  const width = limit("width");
+  const height = limit("height");
+  if (width === 1 || height === 1) throw new Error("The receiver's video limit is too small for browser casting.");
+  return { version: selected.version, width, height };
+}
+
+function scale(stream: MediaStream, { width, height }: Resolution) {
+  return stream.getVideoTracks()[0].applyConstraints({ width: { max: width }, height: { max: height } });
+}
 
 // JSON.parse discards duplicate keys and the original spelling of numbers.
 function topLevelFields(text: string) {
@@ -90,12 +131,14 @@ function valid(message: Record<string, unknown>) {
       return only(message, "type", "code", "message") &&
         typeof message.code === "string" && typeof message.message === "string" &&
         /[^\p{White_Space}\uFEFF]/u.test(message.message);
-    case "policy": {
-      const side = message.max_video_side_px;
-      return only(message, "type", "version", "require_pin", "receive_codecs", "max_video_side_px", "challenge") &&
-        typeof message.require_pin === "boolean" && isCodecs(message.receive_codecs) && isHex(message.challenge) &&
-        (side === undefined || (typeof side === "number" && Number.isInteger(side) && side > 0 && side <= 0xffff_ffff));
-    }
+    case "policy":
+      return only(message, "type", "version", "app_version", "require_pin", "media", "display_resolution", "challenge") &&
+        typeof message.require_pin === "boolean" && isHex(message.challenge) && capabilities(message) &&
+        typeof message.app_version === "string" && message.app_version.trim().length > 0;
+    case "capabilities":
+      return only(message, "type", "media", "display_resolution") && capabilities(message);
+    case "rejected":
+      return only(message, "type");
     case "paired":
       return only(message, "type", "require_pin") && typeof message.require_pin === "boolean";
     case "granted":
@@ -103,7 +146,7 @@ function valid(message: Record<string, unknown>) {
     case "resumed":
       return only(message, "type", "proof") && isHex(message.proof);
     case "answer":
-      return only(message, "type", "sdp", "proof") && typeof message.sdp === "string" &&
+      return only(message, "type", "media_version", "sdp", "proof") && versionNumber(message.media_version) && typeof message.sdp === "string" &&
         (message.proof === undefined || isHex(message.proof));
     case "ice":
       return only(message, "type", "mline", "candidate") && typeof message.mline === "number" && Number.isInteger(message.mline) &&
@@ -112,10 +155,11 @@ function valid(message: Record<string, unknown>) {
   return false;
 }
 
-// `bootstrap` is the version offered in the query when `data` is the socket's first frame.
+// `bootstrap` is the selected WebSocket subprotocol version when `data` is the socket's first frame.
 function parseMessage(data: unknown, bootstrap?: number): ServerMessage {
   if (typeof data !== "string" || utf8Length(data) > messageLimit) throw new Error();
-  const message = JSON.parse(data, (key, value) => {
+  const message = JSON.parse(data, (key, value, context?: { source?: string }) => {
+    if (typeof value === "number" && context?.source && !/^[0-9]+$/.test(context.source)) throw new Error();
     if (loneSurrogate.test(key) || (typeof value === "string" && loneSurrogate.test(value))) throw new Error();
     return value;
   });
@@ -139,8 +183,8 @@ function parseMessage(data: unknown, bootstrap?: number): ServerMessage {
     if (selected !== bootstrap) throw incompatible;
   } else if (message.type !== "error" || message.code !== "unsupported_version") throw new Error();
   if (!valid(message)) throw new Error();
-  if ((message.type === "policy" && fields.has("max_video_side_px") && !wireInteger("max_video_side_px")) ||
-      (message.type === "ice" && !wireInteger("mline"))) throw new Error();
+  if (message.type === "ice" && !wireInteger("mline")) throw new Error();
+  if (message.type === "answer" && !wireInteger("media_version")) throw new Error();
   if (bootstrap !== undefined && message.code === "unsupported_version") throw incompatible;
   return message as ServerMessage;
 }
@@ -159,13 +203,15 @@ function decodeHex(hex: string) {
   return bytes;
 }
 
-function resumePayload(version: number, challenge: Uint8Array, direction: number, sdp = "") {
+function resumePayload(version: number, challenge: Uint8Array, direction: number, mediaVersion?: number, sdp = "") {
   // Each proof covers the selected version, this redial's challenge, and its direction.
   // SDP proofs also bind the DTLS fingerprints to this redial.
   const description = new TextEncoder().encode(sdp);
-  const payload = new Uint8Array(35 + description.length);
+  const offset = mediaVersion === undefined ? 35 : 37;
+  const payload = new Uint8Array(offset + description.length);
   payload.set([version >> 8, version & 0xff, ...challenge, direction]);
-  payload.set(description, 35);
+  if (mediaVersion !== undefined) new DataView(payload.buffer).setUint16(35, mediaVersion);
+  payload.set(description, offset);
   return payload;
 }
 
@@ -211,9 +257,12 @@ export class Sender {
   private resumeSecret?: Uint8Array<ArrayBuffer>;
   private resumeChallenge?: Uint8Array<ArrayBuffer>;
   // The version the receiver selected for the paired session, offered again on every redial.
-  private version = protocolVersion;
+  private version = signalingVersions[0];
   // From the newest policy, for the next offer.
-  private maxVideoSide = unlimitedSide;
+  private capabilities!: Capabilities;
+  private configuration?: Configuration;
+  private proposal?: { configuration: Configuration; offer?: RTCSessionDescriptionInit };
+  private nextUpdate?: Capabilities;
   private resumeSent = false;
   private resumeVerification?: Promise<boolean>;
 
@@ -290,11 +339,11 @@ export class Sender {
 
   private dial(resuming = false) {
     try {
-      const version = resuming ? this.version : protocolVersion;
-      const url = new URL(`/session?v=${version}`, location.origin);
+      const versions = resuming ? [this.version] : signalingVersions;
+      const url = new URL("/session", location.origin);
       if (url.protocol !== "https:") throw new Error("Open the receiver's HTTPS page to share your screen.");
       url.protocol = "wss:";
-      const socket = new WebSocket(url);
+      const socket = new WebSocket(url, versions.map(protocol));
       this.socket = socket;
       const lost = () => {
         if (this.requestSocket === socket) {
@@ -313,10 +362,10 @@ export class Sender {
         if (this.socket === socket && this.resumeVerification) void this.resumeVerification.then(lost);
         else lost();
       };
-      let bootstrap: number | undefined = version;
+      let bootstrap = true;
       socket.onmessage = event => {
-        const first = bootstrap;
-        bootstrap = undefined;
+        const first = bootstrap ? versions.find(v => protocol(v) === socket.protocol) ?? 0 : undefined;
+        bootstrap = false;
         if (this.socket !== socket && this.requestSocket !== socket) return;
         void this.receive(socket, event.data, resuming, first).catch(error => {
           if (this.socket !== socket) return;
@@ -448,6 +497,7 @@ export class Sender {
   private closePeer() {
     const peer = this.peer;
     this.peer = undefined;
+    this.proposal = this.nextUpdate = this.configuration = undefined;
     this.localIce = undefined;
     this.remoteIce = undefined;
     this.pauseStats();
@@ -504,10 +554,10 @@ export class Sender {
   }
 
   private async offer() {
-    const max = this.maxVideoSide;
-    // Chromium substitutes a larger capture for 1x1 and cannot encode a single VP8 pixel.
-    if (max === 1) throw new Error("The receiver's video limit is too small for browser casting.");
     const stream = this.stream!;
+    const audio = stream.getAudioTracks().some(track => track.readyState === "live");
+    const configuration = this.configuration = selectMedia(this.capabilities, audio);
+    const media_version = configuration.version;
     const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: "max-bundle" });
     this.peer = peer;
     this.localIce = [];
@@ -525,6 +575,7 @@ export class Sender {
         this.clearRecovery();
         this.startStats(peer);
         this.showSharingStatus();
+        void this.reoffer();
       }
     };
     peer.oniceconnectionstatechange = () => {
@@ -549,7 +600,7 @@ export class Sender {
       if (peer.iceGatheringState === "complete") signalIce("", 0);
     };
     // The browser scales the capture to fit, keeps its aspect ratio, and follows source resizes.
-    await stream.getVideoTracks()[0].applyConstraints({ width: { max }, height: { max } });
+    await scale(stream, configuration);
     if (this.peer !== peer) return;
     const offer = await peer.createOffer();
     if (this.peer !== peer) return;
@@ -558,11 +609,33 @@ export class Sender {
     await peer.setLocalDescription(offer);
     if (this.peer !== peer) return;
     if (!this.resumeChallenge) {
-      if (this.send({ type: "request", sdp })) this.requestSocket = this.socket;
+      if (this.send({ type: "request", media_version, sdp })) this.requestSocket = this.socket;
       return;
     }
-    const proof = await this.signResume(resumePayload(this.version, this.resumeChallenge, 0x02, sdp));
-    if (this.peer === peer && this.send({ type: "offer", sdp, proof })) this.releaseLocalIce();
+    const proof = await this.signResume(resumePayload(this.version, this.resumeChallenge, 0x02, configuration.version, sdp));
+    if (this.peer === peer && this.send({ type: "offer", media_version, sdp, proof })) this.releaseLocalIce();
+  }
+
+  private async reoffer() {
+    const peer = this.peer;
+    if (!peer || this.proposal || !this.nextUpdate || this.remoteIce || this.phase !== "sharing") return;
+    const update = this.nextUpdate;
+    this.nextUpdate = undefined;
+    try {
+      const configuration = selectMedia(update, this.mediaLines === 2);
+      this.proposal = { configuration };
+      // Leave the peer stable and capture unchanged until the receiver accepts.
+      const offer = await peer.createOffer();
+      if (peer !== this.peer) return;
+      const sdp = offer.sdp!;
+      const proof = this.resumeChallenge
+        ? await this.signResume(resumePayload(this.version, this.resumeChallenge, 0x02, configuration.version, sdp)) : undefined;
+      if (peer !== this.peer) return;
+      this.proposal.offer = offer;
+      this.send({ type: "offer", media_version: configuration.version, sdp, proof });
+    } catch {
+      if (peer === this.peer) this.proposal = undefined;
+    }
   }
 
   private releaseLocalIce() {
@@ -611,7 +684,8 @@ export class Sender {
     }
     switch (message.type) {
       case "policy": {
-        this.maxVideoSide = Math.min(message.max_video_side_px ?? unlimitedSide, unlimitedSide);
+        this.capabilities = message;
+        this.send({ type: "hello", app_version: __APP_VERSION__ });
         if (this.phase === "connecting") {
           this.version = message.version;
           if (message.require_pin) this.setPhase("pin", "Enter the six-digit PIN from the receiver.");
@@ -624,6 +698,14 @@ export class Sender {
         if (this.socket === socket) this.resumeSent = this.send({ type: "resume", proof });
         return;
       }
+      case "capabilities":
+        if (!this.peer || !this.configuration) break;
+        this.nextUpdate = message;
+        return this.reoffer();
+      case "rejected":
+        if (!this.proposal?.offer) break;
+        this.proposal = undefined;
+        return this.reoffer();
       case "wrong_pin":
         if (this.phase !== "pairing") break;
         return this.setPhase("pin", "That PIN did not match. Try again.", "wrong-pin");
@@ -672,11 +754,15 @@ export class Sender {
       }
       case "answer": {
         const peer = this.peer;
-        if (!peer || this.localIce || this.answered) break;
+        const proposal = this.proposal;
+        if (!peer || this.localIce || (this.answered && !proposal?.offer) ||
+            message.media_version !== (proposal?.configuration ?? this.configuration)?.version) break;
         this.answered = true;
+        const offer = proposal?.offer;
+        if (proposal) proposal.offer = undefined;
         if (this.resumeChallenge) {
           const valid = message.proof && await this.checkResume(
-            message.proof, resumePayload(this.version, this.resumeChallenge, 0x03, message.sdp),
+            message.proof, resumePayload(this.version, this.resumeChallenge, 0x03, message.media_version, message.sdp),
           );
           if (this.peer !== peer) return;
           if (!valid) {
@@ -688,7 +774,21 @@ export class Sender {
           line.startsWith("a=candidate:") && utf8Length(line.slice(2)) > candidateLimit
         )) throw new Error(invalidMessage);
         try {
+          if (offer) await peer.setLocalDescription(offer);
+          if (peer !== this.peer) return;
           await peer.setRemoteDescription({ type: "answer", sdp: message.sdp });
+          if (peer !== this.peer) return;
+          const tracks = peer.getTransceivers();
+          if (tracks.length !== this.mediaLines || tracks.some(t => t.currentDirection !== "sendonly")) {
+            throw new Error(invalidMessage);
+          }
+          if (proposal) {
+            await scale(this.stream!, proposal.configuration);
+            if (peer !== this.peer) return;
+            this.configuration = proposal.configuration;
+            this.proposal = undefined;
+            return this.reoffer();
+          }
         } catch {
           throw new Error(invalidMessage);
         }
@@ -696,7 +796,7 @@ export class Sender {
         const held = this.remoteIce!;
         this.remoteIce = undefined;
         await Promise.all(held.map(ice => addIce(peer, ice)));
-        return;
+        return this.reoffer();
       }
       case "ice":
         if (!this.peer || this.localIce) break;

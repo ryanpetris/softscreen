@@ -45,7 +45,7 @@ public final class SoftscreenActivity extends NativeActivity {
     private byte[] pendingIssuer;
     private long senderRequest;
     private boolean senderAudio;
-    private String senderAdmission;
+    private Intent senderStart;
     private boolean destroyed;
     /** Set by native code after presenting the first frame. */
     public volatile boolean presented;
@@ -189,13 +189,14 @@ public final class SoftscreenActivity extends NativeActivity {
         });
     }
 
-    public void requestProjection(long id, String admission, boolean audio) {
+    public void requestProjection(long id, String destination, boolean tv, boolean audio) {
         runOnUiThread(() -> {
             if (!requestActive(id)) return;
             if (senderRequest != 0) dismissProjection(senderRequest);
             senderRequest = id;
             senderAudio = audio;
-            senderAdmission = admission;
+            senderStart = new Intent(this, ProjectionService.class)
+                .putExtra("id", id).putExtra(tv ? "tv" : "admission", destination);
             ArrayList<String> permissions = new ArrayList<>();
             if (audio && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
                 permissions.add(Manifest.permission.RECORD_AUDIO);
@@ -203,7 +204,7 @@ public final class SoftscreenActivity extends NativeActivity {
                     checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 permissions.add(Manifest.permission.POST_NOTIFICATIONS);
             try {
-                if (permissions.isEmpty()) projection.bindLaunch(id);
+                if (permissions.isEmpty()) prepareProjection(id);
                 else requestPermissions(permissions.toArray(new String[0]), requestCode(id, 1));
             } catch (RuntimeException e) {
                 projectionFailed(id, e.toString());
@@ -214,7 +215,12 @@ public final class SoftscreenActivity extends NativeActivity {
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] grants) {
         super.onRequestPermissionsResult(request, names, grants);
         long id = senderRequest;
-        if (id != 0 && request == requestCode(id, 1) && requestActive(id)) projection.bindLaunch(id);
+        if (id != 0 && request == requestCode(id, 1) && requestActive(id)) prepareProjection(id);
+    }
+
+    private void prepareProjection(long id) {
+        if (senderStart.hasExtra("tv")) chooseProjection(id);
+        else projection.bindLaunch(id);
     }
 
     void chooseProjection(long id) {
@@ -233,7 +239,7 @@ public final class SoftscreenActivity extends NativeActivity {
 
     private void clearProjection(long id) {
         senderRequest = 0;
-        senderAdmission = null;
+        senderStart = null;
         projection.cancelLaunch(id);
     }
 
@@ -346,7 +352,7 @@ public final class SoftscreenActivity extends NativeActivity {
                 } else {
                     boolean audio = senderAudio && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                         == PackageManager.PERMISSION_GRANTED;
-                    projection.start(id, data, senderAdmission, audio);
+                    projection.start(id, senderStart.putExtra("consent", data).putExtra("audio", audio));
                 }
             } finally {
                 clearProjection(id);

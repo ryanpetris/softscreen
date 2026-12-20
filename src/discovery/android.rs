@@ -8,7 +8,7 @@ use jni::errors::LogErrorAndDefault;
 use jni::objects::{JClass, JObjectArray, JString};
 use tokio::sync::watch;
 
-use super::{MAX_PEERS, NearbyReceiver, PIN_KEY, SERVICE_TYPE, safe_name};
+use super::{MAX_PEERS, NearbyReceiver, PIN_KEY, SERVICE_TYPES, Service};
 use crate::platform::with_activity;
 
 const MAX_ADDRESSES: usize = 8;
@@ -106,7 +106,7 @@ pub(crate) async fn browse(
 
 fn set_browse(id: i64) -> std::io::Result<()> {
     with_activity(|env, activity| {
-        let service_type = env.new_string(SERVICE_TYPE)?;
+        let service_type = env.new_string(SERVICE_TYPES.join(","))?;
         let pin_key = env.new_string(PIN_KEY)?;
         env.call_method(
             activity,
@@ -186,25 +186,38 @@ extern "system" fn Java_dev_petris_softscreen_NearbyDiscovery_resolved<'local>(
     _: JClass<'local>,
     id: i64,
     service: i64,
+    kind: JString<'local>,
     name: JString<'local>,
     addresses: JObjectArray<'local, JString<'local>>,
     port: i32,
-    require_pin: bool,
+    pin: JString<'local>,
+    capabilities: JString<'local>,
+    friendly: JString<'local>,
+    features: JString<'local>,
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
         let mut rows = Vec::new();
-        let name = safe_name(&name.try_to_string(env)?);
-        if let Ok(port) = u16::try_from(port)
+        let kind = kind.try_to_string(env)?;
+        let name = name.try_to_string(env)?;
+        let pin = pin.try_to_string(env)?;
+        let capabilities = capabilities.try_to_string(env)?;
+        let friendly = friendly.try_to_string(env)?;
+        let features = features.try_to_string(env)?;
+        let info = Service::from_txt(&kind, &name, |key| match key {
+            PIN_KEY => Some(pin.clone()),
+            "ca" => Some(capabilities.clone()),
+            "fn" => Some(friendly.clone()),
+            "features" => Some(features.clone()),
+            _ => None,
+        });
+        if let Some(info) = info
+            && let Ok(port) = u16::try_from(port)
             && port != 0
         {
             for index in 0..addresses.len(env)?.min(MAX_ADDRESSES) {
                 let host = addresses.get_element(env, index)?;
                 if let Ok(ip) = host.try_to_string(env)?.parse::<IpAddr>() {
-                    rows.push(NearbyReceiver {
-                        name: name.clone(),
-                        address: SocketAddr::new(ip, port),
-                        require_pin,
-                    });
+                    rows.push(info.at(SocketAddr::new(ip, port)));
                 }
             }
         }
@@ -240,11 +253,7 @@ extern "system" fn Java_dev_petris_softscreen_NearbyDiscovery_lost(
         .as_mut()
         .filter(|results| results.id == id)
     {
-        if service == 0 {
-            results.services.clear();
-        } else {
-            results.services.remove(&service);
-        }
+        results.services.remove(&service);
         results.publish();
     }
 }

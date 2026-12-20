@@ -12,7 +12,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use zeroize::Zeroizing;
 
 pub(crate) use admission::{Admission, PairError, Pairing, PinChallenge, pair, pair_with_local};
-pub(crate) use connection::{address, validate_endpoint};
+pub(crate) use connection::{address, manual_host, resolve as resolve_host, validate_endpoint};
 
 use crate::media::stats::{CastStats, Meter};
 use crate::pairing::{self, ClientMessage, RECOVERY, Reply, Secret};
@@ -21,6 +21,14 @@ use connection::{ConnectError, Connection, WireError, connect};
 use media::{Media, Signal};
 
 type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) async fn probe(endpoint: &str) -> Result<()> {
+    let socket = connect(endpoint, None, None)
+        .await
+        .map_err(PairError::from)?;
+    socket.close().await;
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -289,7 +297,7 @@ async fn resume_connection(
         .send(ClientMessage::Resume {
             proof: pairing::mac(
                 resume,
-                &pairing::proof_context(connection.version, &connection.binding, 0, ""),
+                &pairing::proof_context(connection.version, &connection.binding, 0, None),
             ),
         })
         .await?;
@@ -297,7 +305,7 @@ async fn resume_connection(
         Reply::Resumed { proof }
             if pairing::verify_mac(
                 resume,
-                &pairing::proof_context(connection.version, &connection.binding, 1, ""),
+                &pairing::proof_context(connection.version, &connection.binding, 1, None),
                 &pairing::parse_secret(&proof)?,
             ) =>
         {
@@ -311,7 +319,12 @@ async fn resume_connection(
 async fn recovery_reply(original: &mut Option<Connection>) -> Result<Reply> {
     while let Some(connection) = original.as_mut() {
         match connection.reply().await {
-            Ok(Reply::Answer { .. } | Reply::Ice { .. }) => (),
+            Ok(
+                Reply::Answer { .. }
+                | Reply::Ice { .. }
+                | Reply::Capabilities { .. }
+                | Reply::Rejected {},
+            ) => (),
             Err(WireError::Transport(_)) => {
                 // The receiver can close its old socket before sending Resumed.
                 original.take();
@@ -416,10 +429,12 @@ async fn session(
     let (signals, incoming) = mpsc::unbounded_channel();
     let (ice, candidates) = mpsc::unbounded_channel();
     let has_audio = audio.is_some();
+    let capability = crate::media::select(&socket.media, has_audio)?;
+    let version = capability.version;
     let media = Media::new(
         video.clone(),
         audio.cloned(),
-        socket.max_video_side_px,
+        pairing::Resolution::fit(socket.display_resolution, capability.max_resolution),
         signals,
         ice,
         meter.payload(),
@@ -433,7 +448,7 @@ async fn session(
     });
     let end = tokio::select! {
         biased;
-        result = negotiate(socket, &media, candidates, status) => match result {
+        result = negotiate(socket, &media, version, candidates, status) => match result {
             Ok(end) => Ok(end),
             Err(WireError::Transport(_)) => Ok(SessionEnd::SignalingLost),
             Err(WireError::Protocol(error)) => Err(error),
@@ -489,6 +504,7 @@ async fn monitor(
 async fn negotiate(
     socket: &mut Connection,
     media: &Media,
+    version: u16,
     mut candidates: mpsc::UnboundedReceiver<(u32, String)>,
     status: &impl Fn(Status),
 ) -> std::result::Result<SessionEnd, WireError> {
@@ -497,26 +513,67 @@ async fn negotiate(
     let mut media_lines = 0;
     let mut answer = None;
     let mut answered = false;
+    let mut update: Option<(Vec<pairing::MediaCapability>, Option<pairing::Resolution>)> = None;
+    let mut proposal = None;
+    let mut resize = None;
     let mut early_ice = Vec::<(u32, String)>::new();
     let mut ice_complete = false;
     loop {
+        if answered
+            && proposal.is_none()
+            && answer.is_none()
+            && let Some((capabilities, display)) = update.take()
+            && let Ok(next) = crate::media::select(&capabilities, media_lines == 2)
+            && let Ok(offer) = media.create_offer().await
+        {
+            let sdp = offer
+                .sdp()
+                .as_text()
+                .map_err(|error| WireError::Protocol(error.into()))?;
+            socket
+                .send(ClientMessage::Offer {
+                    media_version: next.version,
+                    sdp,
+                    proof: None,
+                })
+                .await?;
+            proposal = Some((
+                next.version,
+                offer,
+                pairing::Resolution::fit(display, next.max_resolution),
+            ));
+        }
         tokio::select! {
             result = &mut offer, if media_lines == 0 => {
                 let (sdp, count) = result?;
-                socket.send(ClientMessage::Offer { sdp, proof: None }).await?;
+                socket.send(ClientMessage::Offer { media_version: version, sdp, proof: None }).await?;
                 media_lines = count;
             }
             result = async { answer.as_mut().unwrap().await }, if answer.is_some() => {
                 result?;
                 answer = None;
+                if let Some(resolution) = resize.take() {
+                    media.resize(resolution);
+                }
                 answered = true;
                 for (mline, candidate) in early_ice.drain(..) {
                     media.ice(mline, &candidate);
                 }
             }
             result = socket.reply() => match result? {
-                Reply::Answer { sdp, proof: None } if media_lines > 0 && answer.is_none() && !answered => {
-                    answer = Some(Box::pin(media.answer(sdp, media_lines)));
+                Reply::Answer { media_version, sdp, proof: None } if media_version == version && media_lines > 0 && answer.is_none() && !answered => {
+                    answer = Some(Box::pin(media.answer(sdp, media_lines, None)));
+                }
+                Reply::Capabilities { media, display_resolution } => {
+                    update = Some((media, display_resolution));
+                }
+                Reply::Rejected {} if proposal.is_some() => {
+                    proposal = None;
+                }
+                Reply::Answer { media_version, sdp, proof: None } if proposal.as_ref().is_some_and(|(v, _, _)| *v == media_version) => {
+                    let (_, offer, resolution) = proposal.take().unwrap();
+                    resize = Some(resolution);
+                    answer = Some(Box::pin(media.answer(sdp, media_lines, Some(offer))));
                 }
                 Reply::Ice { mline, candidate } => {
                     if !pairing::valid_ice(mline, &candidate, media_lines) {
@@ -587,9 +644,12 @@ mod tests {
     }
 
     async fn accept_native(listener: &TcpListener, id: &identity::Identity) -> NativeSocket {
-        tokio_tungstenite::accept_async(accept_tls(listener, id).await)
-            .await
-            .unwrap()
+        tokio_tungstenite::accept_hdr_async(
+            accept_tls(listener, id).await,
+            pairing::select_test_protocol,
+        )
+        .await
+        .unwrap()
     }
 
     async fn reply(ws: &mut NativeSocket, reply: Reply) {
@@ -611,13 +671,20 @@ mod tests {
             ws,
             Reply::Policy {
                 version: 1,
-                receive_codecs: crate::media::receive_codecs(true),
-                max_video_side_px: side,
+                app_version: pairing::app_version(),
+                display_resolution: None,
+                media: crate::media::capabilities(side.map(|n| pairing::Resolution {
+                    width: n,
+                    height: n,
+                })),
                 require_pin,
                 challenge: None,
             },
         )
         .await;
+        assert!(
+            matches!(request(ws).await, ClientMessage::Hello { app_version } if app_version == pairing::app_version())
+        );
     }
 
     async fn request(ws: &mut NativeSocket) -> ClientMessage {
@@ -675,11 +742,11 @@ mod tests {
             let check_request = |request: &Request, response| {
                 assert_eq!(
                     request.uri().path_and_query().unwrap().as_str(),
-                    "/native-session?v=1"
+                    "/native-session"
                 );
                 assert_eq!(request.headers()["host"], addr.to_string());
                 assert!(!request.headers().contains_key("origin"));
-                Ok(response)
+                pairing::select_test_protocol(request, response)
             };
             let mut ws = tokio_tungstenite::accept_hdr_async(
                 accept_tls(&listener, &id).await,
@@ -727,6 +794,32 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_checks_the_policy_and_closes_without_authentication() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = identity::load(dir.path(), Ipv4Addr::LOCALHOST.into()).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        for pin in [true, false] {
+            let receiver = async {
+                let mut ws = accept_native(&listener, &id).await;
+                announce_policy(&mut ws, pin).await;
+                expect_closed_without_request(&mut ws).await;
+            };
+            let (_, result) = tokio::join!(receiver, probe(&endpoint));
+            result.unwrap();
+        }
+        let incompatible = async {
+            let tls = accept_tls(&listener, &id).await;
+            let mut ws = tokio_tungstenite::accept_async(tls).await.unwrap();
+            expect_closed_without_request(&mut ws).await;
+        };
+        let (_, result) = tokio::join!(incompatible, pair(&endpoint));
+        assert!(
+            matches!(result,Err(PairError::Failed(reason)) if reason == pairing::UPDATE_GUIDANCE)
+        );
     }
 
     #[tokio::test]
@@ -1085,7 +1178,7 @@ mod tests {
                             1,
                             &Secret::new(native_binding(&replacement, &id)),
                             0,
-                            ""
+                            None
                         ),
                         &pairing::parse_secret(&proof).unwrap(),
                     ));
@@ -1284,7 +1377,7 @@ mod tests {
                         Reply::Resumed {
                             proof: pairing::mac(
                                 &resume,
-                                &pairing::proof_context(1, &binding, 1, ""),
+                                &pairing::proof_context(1, &binding, 1, None),
                             ),
                         },
                     )
@@ -1430,9 +1523,10 @@ mod tests {
                 "bootstrap",
                 Reply::Policy {
                     version: 2,
-                    receive_codecs: crate::media::receive_codecs(true),
+                    app_version: pairing::app_version(),
+                    display_resolution: None,
                     require_pin: true,
-                    max_video_side_px: None,
+                    media: crate::media::capabilities(None),
                     challenge: None,
                 },
                 Some(pairing::UPDATE_GUIDANCE),
@@ -1756,7 +1850,7 @@ mod tests {
                         let offer: Value = serde_json::from_str(offer.to_text().unwrap()).unwrap();
                         assert_eq!(offer["type"], "offer");
                         ws.send(Message::text(
-                            json!({"type":"answer", "sdp":offer["sdp"]}).to_string(),
+                            json!({"type":"answer", "media_version":1, "sdp":offer["sdp"].as_str().unwrap().replace("a=sendonly", "a=recvonly")}).to_string(),
                         ))
                         .await
                         .unwrap();

@@ -2,6 +2,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 pub(crate) mod casting;
+#[cfg(not(target_os = "android"))]
+pub(crate) mod display;
 
 /// Opening a system picker backgrounds the Android receiver and ends its share.
 pub(crate) const PICKER_PAUSES_RECEIVER: bool = cfg!(target_os = "android");
@@ -52,7 +54,7 @@ pub(crate) fn paste_text(egui: &mut egui_winit::State) -> Result<String, casting
 #[cfg(not(target_os = "android"))]
 pub(crate) async fn cast_to(
     window: std::sync::Arc<winit::window::Window>,
-    admission: crate::sender::Admission,
+    destination: crate::tv::Destination,
     kind: casting::SourceKind,
     audio: bool,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
@@ -60,7 +62,7 @@ pub(crate) async fn cast_to(
     status: impl Fn(crate::sender::Status),
 ) -> Result<(), casting::Error> {
     let capture = casting::prepare(&mut stopped, send::open(window, kind, audio)).await?;
-    crate::sender::cast(admission, capture, stopped, decisions, status).await
+    crate::tv::cast(destination, capture, stopped, decisions, status).await
 }
 
 #[cfg(not(target_os = "android"))]

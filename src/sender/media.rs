@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use crate::pairing::Resolution;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
@@ -24,6 +24,7 @@ pub(super) struct Media {
     pipeline: gst::Pipeline,
     webrtc: gst::Element,
     encoder: Encoder,
+    filter: gst::Element,
 }
 
 // BUNDLE needs each track's SSRC in the offer even before capture delivers a buffer.
@@ -37,16 +38,16 @@ fn track_ssrc(other: u32) -> u32 {
     }
 }
 
-fn encoder_input(max_side: Option<NonZeroU32>) -> Result<[gst::Element; 3]> {
+fn encoder_caps(resolution: Option<Resolution>) -> gst::Caps {
     // Convert locally to the matrix the receiver uses when VP8 over RTP loses the tag.
     let mut caps = gst::Caps::builder("video/x-raw")
         .field("format", "I420")
         .field("colorimetry", "bt601")
         .build();
-    if let Some(side) = max_side {
-        let limit = i32::try_from(side.get()).unwrap_or(i32::MAX);
+    if let Some(size) = resolution {
         let caps = caps.make_mut();
-        for axis in ["width", "height"] {
+        for (axis, side) in [("width", size.width), ("height", size.height)] {
+            let limit = i32::try_from(side.get()).unwrap_or(i32::MAX);
             if limit == 1 {
                 caps.set(axis, 1i32);
             } else {
@@ -56,13 +57,17 @@ fn encoder_input(max_side: Option<NonZeroU32>) -> Result<[gst::Element; 3]> {
         // Fix square pixels so the scaler preserves proportions in the encoded dimensions.
         caps.set("pixel-aspect-ratio", gst::Fraction::new(1, 1));
     }
+    caps
+}
+
+fn encoder_input(resolution: Option<Resolution>) -> Result<[gst::Element; 3]> {
     Ok([
         gst::ElementFactory::make("videoscale")
             .property("add-borders", false)
             .build()?,
         gst::ElementFactory::make("videoconvert").build()?,
         gst::ElementFactory::make("capsfilter")
-            .property("caps", caps)
+            .property("caps", encoder_caps(resolution))
             .build()?,
     ])
 }
@@ -71,7 +76,7 @@ impl Media {
     pub fn new(
         video: gst::Element,
         audio: Option<gst::Element>,
-        max_side: Option<NonZeroU32>,
+        resolution: Option<Resolution>,
         events: UnboundedSender<Signal>,
         candidates: UnboundedSender<(u32, String)>,
         payload: Arc<AtomicU64>,
@@ -88,7 +93,9 @@ impl Media {
             .property("threads", 4i32)
             .property("target-bitrate", 0i32)
             .build()?;
+        let [scale, convert, raw] = encoder_input(resolution)?;
         let media = Self {
+            filter: raw.clone(),
             pipeline,
             webrtc,
             encoder: Encoder::new(encoder.clone()),
@@ -101,7 +108,6 @@ impl Media {
             .field("payload", 96i32)
             .field("ssrc", video_ssrc)
             .build();
-        let [scale, convert, raw] = encoder_input(max_side)?;
         media.track(
             &[
                 video,
@@ -242,22 +248,44 @@ impl Media {
         Ok(reply)
     }
 
-    pub async fn offer(&self) -> Result<(String, u32)> {
-        self.pipeline.set_state(gst::State::Playing)?;
-        let offer = self
+    pub fn resize(&self, resolution: Option<Resolution>) {
+        self.filter.set_property("caps", encoder_caps(resolution));
+    }
+
+    pub async fn create_offer(&self) -> Result<WebRTCSessionDescription> {
+        Ok(self
             .operation("create-offer", &None::<gst::Structure>)
             .await?
             .ok_or("Missing WebRTC offer.")?
-            .get::<WebRTCSessionDescription>("offer")?;
+            .get::<WebRTCSessionDescription>("offer")?)
+    }
+
+    pub async fn offer(&self) -> Result<(String, u32)> {
+        self.pipeline.set_state(gst::State::Playing)?;
+        let offer = self.create_offer().await?;
         self.operation("set-local-description", &offer).await?;
         Ok((offer.sdp().as_text()?, offer.sdp().medias_len()))
     }
 
-    pub async fn answer(&self, text: String, media_lines: u32) -> Result<()> {
+    pub async fn answer(
+        &self,
+        text: String,
+        media_lines: u32,
+        proposal: Option<WebRTCSessionDescription>,
+    ) -> Result<()> {
         const INVALID_ANSWER: &str = "The receiver sent an invalid media answer.";
         let sdp = crate::media::parse_sdp(&text).ok_or(INVALID_ANSWER)?;
-        if sdp.medias_len() != media_lines {
+        if sdp.medias_len() != media_lines
+            || !sdp.medias().zip(["video", "audio"]).all(|(track, kind)| {
+                track.media() == Some(kind)
+                    && track.port() != 0
+                    && track.attributes().any(|a| a.key() == "recvonly")
+            })
+        {
             return Err(INVALID_ANSWER.into());
+        }
+        if let Some(offer) = proposal {
+            self.operation("set-local-description", &offer).await?;
         }
         let answer = WebRTCSessionDescription::new(WebRTCSDPType::Answer, sdp);
         self.operation("set-remote-description", &answer)
@@ -322,7 +350,7 @@ mod tests {
     }
 
     fn decoded_frames(
-        limit: Option<NonZeroU32>,
+        limit: Option<Resolution>,
         sizes: &[(i32, i32)],
         pixel: [u8; 4],
     ) -> Vec<gst::Sample> {
@@ -382,8 +410,15 @@ mod tests {
         let sizes = [(960, 540), (360, 640), (96, 72)];
         for (limit, expected) in [
             (None, sizes),
-            (NonZeroU32::new(320), [(320, 180), (180, 320), (96, 72)]),
-            (NonZeroU32::new(1), [(1, 1); 3]),
+            (
+                Resolution::new(320, 320),
+                [(320, 180), (180, 320), (96, 72)],
+            ),
+            (
+                Resolution::fit(Resolution::new(640, 160), Resolution::new(256, 360)),
+                [(256, 144), (90, 160), (96, 72)],
+            ),
+            (Resolution::new(1, 1), [(1, 1); 3]),
         ] {
             for (sample, (width, height)) in
                 decoded_frames(limit, &sizes, [255; 4]).iter().zip(expected)
@@ -477,9 +512,22 @@ mod tests {
     async fn answer_errors_distinguish_invalid_sdp_from_an_operation_timeout() {
         let media = test_media();
         let (offer, lines) = media.offer().await.unwrap();
+        let offer = offer
+            .replace("a=sendonly", "a=recvonly")
+            .replace("m=audio 0 ", "m=audio 9 ");
+        for dropped in [
+            offer.replace("m=audio 9 ", "m=audio 0 "),
+            offer.replace("a=recvonly", "a=inactive"),
+        ] {
+            assert!(media.answer(dropped, lines, None).await.is_err());
+        }
         let invalid = offer.replace("a=ice-pwd:", "a=x-pwd:");
         assert_eq!(
-            media.answer(invalid, lines).await.unwrap_err().to_string(),
+            media
+                .answer(invalid, lines, None)
+                .await
+                .unwrap_err()
+                .to_string(),
             "The receiver sent an invalid media answer."
         );
         let rejected = media
@@ -500,7 +548,7 @@ mod tests {
             });
         assert_eq!(
             media
-                .answer(offer.clone(), lines)
+                .answer(offer.clone(), lines, None)
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -521,12 +569,44 @@ mod tests {
         tokio::time::pause();
         assert!(
             media
-                .answer(offer, lines)
+                .answer(offer, lines, None)
                 .await
                 .unwrap_err()
                 .is::<tokio::time::error::Elapsed>()
         );
         pending.try_recv().unwrap().interrupt();
+    }
+
+    #[tokio::test]
+    async fn a_rejected_proposal_leaves_both_tracks_ready_for_the_next_offer() {
+        use crate::media::Offer;
+        let media = test_media();
+        let (sdp, count) = media.offer().await.unwrap();
+        let receiver = gst::ElementFactory::make("webrtcbin")
+            .property("bundle-policy", WebRTCBundlePolicy::MaxBundle)
+            .build()
+            .unwrap();
+        receiver.set_state(gst::State::Playing).unwrap();
+        let (_stop, mut stopped) = tokio::sync::oneshot::channel();
+        let current = Offer::parse(&sdp).unwrap();
+        current.add_tracks(&receiver).unwrap();
+        let answer = current.answer(&receiver, &mut stopped).await.unwrap();
+        media
+            .answer(answer.sdp().as_text().unwrap(), count, None)
+            .await
+            .unwrap();
+        let rejected = media.create_offer().await.unwrap();
+        assert!(Offer::parse(&rejected.sdp().as_text().unwrap().replace("VP8", "VP9")).is_err());
+        let proposal = media.create_offer().await.unwrap();
+        let next = Offer::parse(&proposal.sdp().as_text().unwrap()).unwrap();
+        assert!(next.can_replace(&current));
+        let answer = next.answer(&receiver, &mut stopped).await.unwrap();
+        media
+            .answer(answer.sdp().as_text().unwrap(), count, Some(proposal))
+            .await
+            .unwrap();
+        receiver.set_state(gst::State::Null).unwrap();
+        assert_eq!(media.pipeline.current_state(), gst::State::Playing);
     }
 
     #[tokio::test]

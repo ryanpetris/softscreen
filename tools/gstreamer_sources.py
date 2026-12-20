@@ -47,6 +47,10 @@ SOURCES = {
         "v1.14.1", "https://github.com/webmproject/libvpx/archive/v1.14.1.tar.gz",
         "901747254d80a7937c933d03bd7c5d41e8e6c883e0665fadcb172542167c7977",
     ),
+    "openh264": (
+        "2.6.0", "https://github.com/cisco/openh264/archive/v2.6.0.tar.gz",
+        "558544ad358283a7ab2930d69a9ceddf913f4a51ee9bf1bfb9e377322af81a69",
+    ),
     "openssl": (
         "3.5.0", "https://github.com/openssl/openssl/releases/download/openssl-3.5.0/openssl-3.5.0.tar.gz",
         "344d0a79f1a9b08029b0744e2cc401a43f9c90acd1044d09a530b4885a8e9fc0",
@@ -66,6 +70,10 @@ SOURCES = {
     "proxy-libintl": (
         "0.5", "https://github.com/frida/proxy-libintl/archive/refs/tags/0.5.tar.gz",
         "f7a1cbd7579baaf575c66f9d99fb6295e9b0684a28b095967cfda17857595303",
+    ),
+    "vo-aacenc": (
+        "0.1.3", "https://download.sourceforge.net/opencore-amr/vo-aacenc-0.1.3.tar.gz",
+        "e51a7477a359f18df7c4f82d195dab4e14e7414cbd48cf79cc195fc446850f36",
     ),
     "zlib": (
         "1.3.1", "https://zlib.net/fossils/zlib-1.3.1.tar.gz",

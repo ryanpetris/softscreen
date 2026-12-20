@@ -7,6 +7,7 @@ Softscreen shares screens over your local network between Linux, Windows, macOS,
 - [Before You Start](#before-you-start)
 - [Setting Up a Receiver](#setting-up-a-receiver)
 - [Casting from the Softscreen App](#casting-from-the-softscreen-app)
+- [Casting to a TV](#casting-to-a-tv)
 - [Casting from Chrome or Brave](#casting-from-chrome-or-brave)
 - [Connection Recovery and Re-Pairing](#connection-recovery-and-re-pairing)
 - [Layouts and Window Controls](#layouts-and-window-controls)
@@ -23,7 +24,7 @@ Softscreen shares screens over your local network between Linux, Windows, macOS,
 
 - **Local network**: Connect both devices to the same local network over Wi-Fi or Ethernet so they can reach each other directly. Guest Wi-Fi networks with client isolation can prevent sharing.
 - **Firewall and permissions**: Allow local network access and incoming connections on private networks if your system prompts you. The receiver serves HTTPS signaling on TCP port `62374` by default (or the displayed fallback port if `62374` is in use) and uses direct WebRTC traffic for video and audio.
-- **Supported senders**: Cast from another Softscreen app, or send from desktop Chrome or Brave. Mobile browser senders and built-in casting menus such as Miracast, AirPlay, and Google Cast are not supported.
+- **Sending to a Softscreen receiver**: Cast from another Softscreen app or desktop Chrome or Brave. Softscreen receivers cannot accept streams from mobile browsers or built-in casting menus.
 - **Receiving on Android**: Keep Softscreen in the foreground while receiving a screen.
 
 ## Setting Up a Receiver
@@ -51,15 +52,23 @@ Changing **Require PIN** or the PIN digits requires any sender that has not yet 
 ## Casting from the Softscreen App
 
 1. **Choose a receiver**: On the sending device, switch to **Cast** mode to open **Choose a Receiver**.
-   - Pick a device under **Nearby Receivers** (addresses always show `IP:port` or `[IPv6]:port`, including the default port `62374`, matching **Receive**; a lock icon indicates PIN protection).
-   - If the receiver is not listed, enter it under **Receiver Address** and select **Connect**. You can enter a bare IP address (defaults to port `62374`), a hostname or IP address with an explicit port (`host:port` or `[IPv6]:port`), or a full HTTPS URL with an explicit port. Displayed addresses in **Cast** always include the port. Use **Paste** on Android, `Ctrl+V` on Linux or Windows, or `Cmd+V` on macOS.
+   - Choose a named row in **Nearby Receivers**, or enter a hostname or IP address under **Receiver Address** and select **Connect**. A lock indicates PIN protection.
+   - For a direct Softscreen connection, include the port in `host:port`, `[IPv6]:port`, or an HTTPS URL. Use **Paste** on Android, `Ctrl+V` on Linux or Windows, or `Cmd+V` on macOS.
 2. **Verify the PIN**: If prompted, enter the six-digit **Connection PIN** shown on the receiver and select **Verify** (spaces are ignored if you paste a grouped PIN). Repeated PIN checks from the same device are briefly paced, so retries may take a moment. This step is skipped when **Require PIN** is off on the receiver. Select **Cancel** at any time before sharing starts to abort.
 3. **Choose what to share**: Under **Choose What to Share**, pick a source. If no source choices appear after a canceled or failed check, select **Check Capture Sources** to retry.
    - Leave **Include Playback Audio** off for video alone, or turn it on to send playback audio where available (Softscreen has no microphone input option). Depending on the platform, playback audio can include other apps even when you share a single window or app.
 4. **Start sharing**: Select **Start Sharing** and approve any system screen-capture prompt. Select **Stop** to abort while capture is starting. Once connected, the receiver displays your screen automatically. If the receiver is busy with another active cast, wait until it is free and try again.
 5. **Control the cast**: While casting, the **Cast** view shows the live status (**Sharing** or **Sharing without audio**), **Receiver**, **Source**, and **Playback Audio** (**Requested** or **Off**). Turn on **Show Stats** under **Options** (the gear icon in the header bar on desktop, or in the side panel on Android) to see live statistics beside or below the cast card. Select **Stop** (or **Disconnect** on the receiver) to end the cast.
 
-**Nearby Receivers** finds other Softscreen devices in **Receive** mode on the local network (excluding the current device). Discovery relies on local network multicast; manual entry under **Receiver Address** works whenever the devices can reach each other.
+For a bare hostname or IP address, Softscreen matches nearby devices, sends direct mDNS and SSDP queries, and checks for a Softscreen receiver on port `62374`. It waits for replies and combines duplicates. If one protocol matches, Softscreen continues with it. If several match, choose one before pairing. Softscreen never switches protocols automatically. If discovery finds nothing, check the address or enter the port shown on the Softscreen receiver.
+
+### Casting to a TV
+
+Native Linux, Windows, macOS, and Android senders include Google Cast and DLNA support. The browser sender and Softscreen receivers speak Softscreen only. Casting makes no Wi-Fi changes.
+
+- **Google Cast** authenticates the receiver and streams VP8 video with optional Opus audio.
+- **DLNA** is buffered and may be unencrypted. Select the labeled DLNA entry to confirm, even when it is the only match. The TV must support live H.264 video in MPEG-TS with optional AAC audio. It fetches the stream from a temporary HTTP port on the sender. Allow this connection on the local network.
+- **AirPlay** receivers can appear in discovery, but screen mirroring is unavailable. Miracast is unsupported.
 
 ### Sources and Playback Audio by Platform
 

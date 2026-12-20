@@ -1,10 +1,12 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn build_web() {
+    println!("cargo:rerun-if-env-changed=SOFTSCREEN_VERSION");
     for input in [
         "web/src",
         "web/index.html",
         "web/tsconfig.json",
+        "web/vite.config.ts",
         "web/package.json",
         "web/package-lock.json",
         "web/node_modules/.package-lock.json",

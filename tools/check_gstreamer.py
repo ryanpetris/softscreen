@@ -7,6 +7,7 @@ ELEMENTS = (
     "rtpopusdepay", "opusdec", "audioconvert", "capsfilter", "appsink",
     "appsrc", "pipewiresrc", "videocrop", "videoscale", "videoconvert", "vp8enc", "rtpvp8pay",
     "audioresample", "opusenc", "rtpopuspay",
+    "videorate", "h264parse", "aacparse", "mpegtsmux",
 )
 
 

@@ -283,6 +283,7 @@ mod tests {
     #[test]
     fn service_advertises_version_with_either_pin_setting() {
         let mut receiver = NearbyReceiver {
+            protocol: crate::tv::Protocol::Softscreen,
             name: "Studio".into(),
             address: "192.0.2.1:8443".parse().unwrap(),
             require_pin: false,

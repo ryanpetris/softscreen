@@ -23,6 +23,8 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_softscreen._tcp</string>
+		<string>_googlecast._tcp</string>
+		<string>_airplay._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Softscreen finds nearby receivers and shares screens on your local network.</string>

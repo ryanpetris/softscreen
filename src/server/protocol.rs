@@ -3,6 +3,8 @@ use std::time::Duration;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::Error;
+use crate::capture::AccessPolicy;
+use crate::pairing::Resolution;
 
 pub(super) use crate::pairing::{ClientMessage, Reply};
 
@@ -13,6 +15,7 @@ pub(super) struct Socket {
     inner: WebSocket,
     deadline: Instant,
     awaiting_pong: bool,
+    resolution: (Option<Resolution>, Option<Resolution>),
 }
 
 impl Socket {
@@ -21,7 +24,20 @@ impl Socket {
             inner,
             deadline: Instant::now() + PING_INTERVAL,
             awaiting_pong: false,
+            resolution: (None, None),
         }
+    }
+
+    pub fn update_resolution(&mut self, policy: AccessPolicy) -> Option<Reply> {
+        let resolution = (policy.display_resolution, policy.max_resolution);
+        if self.resolution == resolution {
+            return None;
+        }
+        self.resolution = resolution;
+        Some(Reply::Capabilities {
+            display_resolution: policy.display_resolution,
+            media: crate::media::capabilities(policy.max_resolution),
+        })
     }
 
     async fn write(&mut self, frame: Message) -> Result<(), Error> {

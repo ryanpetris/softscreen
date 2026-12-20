@@ -1,8 +1,9 @@
+use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6, ToSocketAddrs};
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use futures_util::{SinkExt, StreamExt};
 use rustls::client::WebPkiServerVerifier;
@@ -99,6 +100,26 @@ fn parse_endpoint(input: &str) -> Result<Endpoint<'_>> {
     Ok(Endpoint::Host { name, port })
 }
 
+pub(crate) fn manual_host(input: &str) -> Option<String> {
+    let input = input.trim();
+    if input.contains("://") || input.parse::<SocketAddr>().is_ok() {
+        return None;
+    }
+    if input.contains(':') {
+        let Endpoint::Address(SocketAddr::V6(_)) = parse_endpoint(input).ok()? else {
+            return None;
+        };
+        return Some(
+            input
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_owned(),
+        );
+    }
+    parse_endpoint(&format!("{input}:{DEFAULT_PORT}")).ok()?;
+    Some(input.to_owned())
+}
+
 pub(crate) fn validate_endpoint(input: &str) -> Result<Option<SocketAddr>> {
     match parse_endpoint(input)? {
         Endpoint::Address(addr) => Ok(Some(addr)),
@@ -172,7 +193,8 @@ pub(super) struct Connection {
     pub binding: Secret,
     pub version: u16,
     pub require_pin: bool,
-    pub max_video_side_px: Option<NonZeroU32>,
+    pub media: Vec<pairing::MediaCapability>,
+    pub display_resolution: Option<pairing::Resolution>,
 }
 
 #[derive(Debug)]
@@ -225,35 +247,61 @@ async fn open(
     let config = WebSocketConfig::default()
         .max_frame_size(Some(pairing::MESSAGE_LIMIT))
         .max_message_size(Some(pairing::MESSAGE_LIMIT));
-    let offered = expected.map_or(pairing::VERSION, |(_, version)| version);
-    let (mut socket, _) = client_async_with_config(
-        format!("wss://{addr}/native-session?v={offered}"),
-        tls,
-        Some(config),
-    )
-    .await
-    .map_err(|error| match error {
-        tokio_tungstenite::tungstenite::Error::Http(response)
-            if response.status().as_u16() == 400 =>
-        {
-            ConnectError::Protocol(pairing::UPDATE_GUIDANCE.into())
-        }
-        other => ConnectError::from(WireError::from(other)),
-    })?;
+    let offered = pairing::SIGNALING
+        .iter()
+        .copied()
+        .filter(|v| expected.is_none_or(|(_, pinned)| *v == pinned))
+        .map(pairing::protocol)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if offered.is_empty() {
+        return Err(ConnectError::Protocol(pairing::UPDATE_GUIDANCE.into()));
+    }
+    let mut request = format!("wss://{addr}/native-session")
+        .into_client_request()
+        .map_err(WireError::from)?;
+    request
+        .headers_mut()
+        .insert(SEC_WEBSOCKET_PROTOCOL, offered.parse().unwrap());
+    let (mut socket, response) = client_async_with_config(request, tls, Some(config))
+        .await
+        .map_err(|error| match error {
+            tokio_tungstenite::tungstenite::Error::Http(response)
+                if response.status().as_u16() == 400 =>
+            {
+                ConnectError::Protocol(pairing::UPDATE_GUIDANCE.into())
+            }
+            WsError::Protocol(ProtocolError::SecWebSocketSubProtocolError(_)) => {
+                ConnectError::Protocol(pairing::UPDATE_GUIDANCE.into())
+            }
+            other => ConnectError::from(WireError::from(other)),
+        })?;
+    let version = response
+        .headers()
+        .get(SEC_WEBSOCKET_PROTOCOL)
+        .and_then(pairing::selected)
+        .ok_or_else(|| ConnectError::Protocol(pairing::UPDATE_GUIDANCE.into()))?;
     let text = read_text(&mut socket).await?;
-    let (version, require_pin, max_video_side_px) =
-        Reply::native_policy(&text, offered, expected.is_some()).map_err(ConnectError::Protocol)?;
-    Ok(Connection {
+    let (require_pin, media, display_resolution) =
+        Reply::native_policy(&text, version).map_err(ConnectError::Protocol)?;
+    let mut connection = Connection {
         version,
         require_pin,
-        max_video_side_px,
+        media,
+        display_resolution,
         socket,
         issuer,
         binding: Secret::new(binding),
-    })
+    };
+    connection
+        .send(ClientMessage::Hello {
+            app_version: pairing::app_version(),
+        })
+        .await?;
+    Ok(connection)
 }
 
-async fn resolve(name: &str, port: u16) -> Result<Vec<SocketAddr>> {
+pub(crate) async fn resolve(name: &str, port: u16) -> Result<Vec<SocketAddr>> {
     // A system DNS lookup can outlive a cast. Keep it outside the cast runtime
     // and hold its slot until the system resolver returns.
     static RESOLVERS: Semaphore = Semaphore::const_new(4);
@@ -452,7 +500,31 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
 
-    const POLICY: &str = r#"{"type":"policy","version":1,"require_pin":false,"receive_codecs":{"video":[],"audio":[]}}"#;
+    #[test]
+    fn manual_addresses_exclude_explicit_softscreen_endpoints() {
+        for (input, host) in [
+            (" desk.local ", "desk.local"),
+            ("192.0.2.1", "192.0.2.1"),
+            ("[::1]", "::1"),
+            ("fe80::1%3", "fe80::1%3"),
+        ] {
+            assert_eq!(manual_host(input).as_deref(), Some(host));
+        }
+        for input in [
+            "",
+            "desk:62374",
+            "example.test:8443",
+            "https://desk:62374",
+            "[::1]:62374",
+            "192.0.2.1:1",
+            "a b",
+            "999.2.3.4",
+        ] {
+            assert_eq!(manual_host(input), None);
+        }
+    }
+
+    const POLICY: &str = r#"{"type":"policy","version":1,"require_pin":false,"app_version":"1","media":[{"version":1,"receive_codecs":{"video":["vp8"],"audio":[]}}]}"#;
 
     async fn announce(listener: &TcpListener, id: &crate::identity::Identity, frame: &'static str) {
         let (stream, _) = listener.accept().await.unwrap();
@@ -460,8 +532,13 @@ mod tests {
             .accept(stream)
             .await
             .unwrap();
-        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut socket = tokio_tungstenite::accept_hdr_async(stream, pairing::select_test_protocol)
+            .await
+            .unwrap();
         socket.send(Message::text(frame)).await.unwrap();
+        if frame == POLICY {
+            assert!(socket.next().await.unwrap().unwrap().is_text());
+        }
     }
 
     #[tokio::test]

@@ -136,23 +136,28 @@ fn upgrade(
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
     native: bool,
 ) -> Response {
-    if uri
-        .query()
-        .and_then(|query| query.strip_prefix("v="))
-        .and_then(pairing::parse_version)
-        .is_none()
-    {
+    if uri.query().is_some() {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let ws = match ws {
         Ok(ws) => ws,
         Err(rejection) => return rejection.into_response(),
     };
+    let ws = ws.protocols(pairing::SIGNALING.iter().copied().map(pairing::protocol));
+    let Some(version) = ws.selected_protocol().and_then(pairing::selected) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     ws.max_frame_size(pairing::MESSAGE_LIMIT)
         .max_message_size(pairing::MESSAGE_LIMIT)
         .on_upgrade(move |socket| async move {
             page.pairing
-                .admit(Socket::new(socket), transport, native, page.requests)
+                .admit(
+                    Socket::new(socket),
+                    transport,
+                    native,
+                    version,
+                    page.requests,
+                )
                 .await;
         })
 }
@@ -426,6 +431,23 @@ mod tests {
         origin: Option<&str>,
         source: Ipv4Addr,
     ) -> Result<Browser, Error> {
+        signaling_with(
+            listener,
+            route,
+            origin,
+            source,
+            Some("softscreen.v2, softscreen.v1"),
+        )
+        .await
+    }
+
+    async fn signaling_with(
+        listener: &Listener,
+        route: &str,
+        origin: Option<&str>,
+        source: Ipv4Addr,
+        protocols: Option<&str>,
+    ) -> Result<Browser, Error> {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(listener.endpoint.issuer_cert.clone())?;
         let config = rustls::ClientConfig::builder_with_provider(
@@ -449,7 +471,22 @@ mod tests {
             headers.insert(header::ORIGIN, origin.parse()?);
         }
         headers.insert("X-Forwarded-For", "192.0.2.10".parse()?);
-        Ok(tokio_tungstenite::client_async(request, tls).await?.0)
+        if let Some(protocols) = protocols {
+            headers.insert(header::SEC_WEBSOCKET_PROTOCOL, protocols.parse()?);
+        }
+        let (mut socket, response) = tokio_tungstenite::client_async(request, tls).await?;
+        assert_eq!(
+            response.headers()[header::SEC_WEBSOCKET_PROTOCOL],
+            "softscreen.v1"
+        );
+        browser_send(
+            &mut socket,
+            ClientMessage::Hello {
+                app_version: pairing::app_version(),
+            },
+        )
+        .await;
+        Ok(socket)
     }
 
     async fn browser_send(browser: &mut Browser, message: ClientMessage) {
@@ -480,7 +517,14 @@ mod tests {
         listener: &mut Listener,
         sdp: String,
     ) -> CastRequest {
-        browser_send(browser, ClientMessage::Request { sdp }).await;
+        browser_send(
+            browser,
+            ClientMessage::Request {
+                media_version: 1,
+                sdp,
+            },
+        )
+        .await;
         let Incoming::Request(request) = listener.next().await.unwrap() else {
             panic!("expected a browser request");
         };
@@ -504,7 +548,7 @@ mod tests {
     async fn paired_browser(listener: &Listener) -> Browser {
         let mut sender = browser(
             listener,
-            "/session?v=1",
+            "/session",
             &listener.endpoint.url,
             Ipv4Addr::LOCALHOST,
         )
@@ -531,7 +575,7 @@ mod tests {
     }
 
     async fn native_socket(listener: &Listener, require_pin: bool) -> Browser {
-        let mut socket = signaling(listener, "/native-session?v=1", None, Ipv4Addr::LOCALHOST)
+        let mut socket = signaling(listener, "/native-session", None, Ipv4Addr::LOCALHOST)
             .await
             .unwrap();
         assert!(matches!(
@@ -576,11 +620,17 @@ mod tests {
                 .await
                 .unwrap();
             let limit = 128 * 1024;
-            let empty_request = ClientMessage::Request { sdp: String::new() };
+            let empty_request = ClientMessage::Request {
+                media_version: 1,
+                sdp: String::new(),
+            };
             let padding = limit - serde_json::to_string(&empty_request).unwrap().len();
             let sdp = "\u{e9}".repeat(padding / 2) + &"x".repeat(padding % 2);
-            let request =
-                serde_json::to_string(&ClientMessage::Request { sdp: sdp.clone() }).unwrap();
+            let request = serde_json::to_string(&ClientMessage::Request {
+                media_version: 1,
+                sdp: sdp.clone(),
+            })
+            .unwrap();
             assert_eq!(request.len(), limit);
 
             for (frames, rejection) in [
@@ -617,7 +667,9 @@ mod tests {
                     Some("Invalid signaling message."),
                 ),
                 (
-                    vec![Message::text(r#"{"type":"offer","sdp":"v=0"}"#)],
+                    vec![Message::text(
+                        r#"{"type":"offer","media_version":1,"sdp":"v=0"}"#,
+                    )],
                     Some("Expected a cast request."),
                 ),
             ] {
@@ -640,7 +692,10 @@ mod tests {
                     let Incoming::Request(request) = listener.next().await.unwrap() else {
                         panic!("expected a browser request");
                     };
-                    assert_eq!(request.sdp.as_deref(), Some(sdp.as_str()));
+                    assert_eq!(
+                        request.sdp.as_ref().map(|(_, s)| s.as_str()),
+                        Some(sdp.as_str())
+                    );
                 }
             }
 
@@ -762,21 +817,22 @@ mod tests {
             .await
             .unwrap();
         let origin = listener.endpoint.url.as_str();
-        for (route, origin, status) in [
-            ("/native-session", Some(origin), 403),
-            ("/session?v=-1", None, 403),
-            ("/native-session", None, 400),
-            ("/session", Some(origin), 400),
-            ("/session?v=0", Some(origin), 400),
-            ("/session?v=+1", Some(origin), 400),
-            ("/session?v=01", Some(origin), 400),
-            ("/session?v=65536", Some(origin), 400),
-            ("/session?v=%31", Some(origin), 400),
-            ("/session?%76=1", Some(origin), 400),
-            ("/session?v=1&v=1", Some(origin), 400),
-            ("/session?v=1&x", Some(origin), 400),
+        for (route, origin, protocols, status) in [
+            ("/native-session", Some(origin), None, 403),
+            ("/session", None, None, 403),
+            ("/native-session", None, None, 400),
+            ("/session", Some(origin), None, 400),
+            (
+                "/session",
+                Some(origin),
+                Some("softscreen.v2, softscreen.v01"),
+                400,
+            ),
+            ("/session?v=1", Some(origin), Some("softscreen.v1"), 400),
         ] {
-            let error = signaling(&listener, route, origin, ip).await.unwrap_err();
+            let error = signaling_with(&listener, route, origin, ip, protocols)
+                .await
+                .unwrap_err();
             assert!(
                 matches!(error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(), Some(tokio_tungstenite::tungstenite::Error::Http(reply)) if reply.status().as_u16() == status),
                 "{route}: {error}"
@@ -784,37 +840,39 @@ mod tests {
         }
         let media_error = &crate::media::Worker::start().init_error;
         for (limit, route, origin) in [
-            (None, "/session?v=2", Some(origin)),
+            (None, "/session", Some(origin)),
             (
-                std::num::NonZeroU32::new(2048),
-                "/native-session?v=65535",
+                pairing::Resolution::new(2048, 1024),
+                "/native-session",
                 None,
             ),
         ] {
-            policy.send_modify(|p| p.max_video_side_px = limit);
+            policy.send_modify(|p| p.max_resolution = limit);
             let mut socket = signaling(&listener, route, origin, ip).await.unwrap();
             let Reply::Policy {
                 version,
                 challenge,
-                receive_codecs,
-                max_video_side_px,
+                media,
+                app_version,
                 ..
             } = browser_reply(&mut socket).await
             else {
                 panic!("expected a policy")
             };
             assert_eq!(version, 1);
-            assert_eq!(max_video_side_px, limit);
+            assert_eq!(app_version, pairing::app_version());
             assert_eq!(challenge.is_some(), origin.is_some());
             if media_error.is_some() {
-                assert!(receive_codecs.video.is_empty() && receive_codecs.audio.is_empty());
+                assert!(media.is_empty());
             } else {
+                assert_eq!(media[0].max_resolution, limit);
+                let receive_codecs = &media[0].receive_codecs;
                 assert_eq!(receive_codecs.video, ["vp8"]);
                 assert_eq!(receive_codecs.audio, ["opus"]);
             }
         }
         if let Some(error) = media_error {
-            let mut sender = browser(&listener, "/session?v=1", &listener.endpoint.url, ip)
+            let mut sender = browser(&listener, "/session", &listener.endpoint.url, ip)
                 .await
                 .unwrap();
             browser_policy(&mut sender, false).await;
@@ -885,7 +943,7 @@ mod tests {
             matches!(browser_reply(&mut replay).await, Reply::Error { code, .. } if code == "invalid_admission")
         );
 
-        let mut paired = browser(&listener, "/session?v=1", &listener.endpoint.url, ip)
+        let mut paired = browser(&listener, "/session", &listener.endpoint.url, ip)
             .await
             .unwrap();
         browser_policy(&mut paired, false).await;
@@ -897,6 +955,7 @@ mod tests {
         browser_send(
             &mut paired,
             ClientMessage::Request {
+                media_version: 1,
                 sdp: "malformed".into(),
             },
         )
@@ -1003,9 +1062,7 @@ mod tests {
                 candidate: String::new(),
             }),
         ] {
-            let mut sender = browser(&listener, "/session?v=1", &origin, ip)
-                .await
-                .unwrap();
+            let mut sender = browser(&listener, "/session", &origin, ip).await.unwrap();
             browser_policy(&mut sender, false).await;
             browser_send(&mut sender, ClientMessage::Pair { pin: None }).await;
             assert!(matches!(
@@ -1013,6 +1070,7 @@ mod tests {
                 Reply::Paired { require_pin: false }
             ));
             let request = ClientMessage::Request {
+                media_version: 1,
                 sdp: browser_offer(),
             };
             sender
@@ -1088,7 +1146,7 @@ mod tests {
                 socket: sockets.recv().await.unwrap(),
                 peer: super::super::Peer { issuer: Arc::from([]), native: false, version: 1 },
                 revision: 0,
-                sdp: Some(browser_offer()),
+                sdp: Some((1,browser_offer())),
             };
             // The server can still read, so its peek finds no input before the grant write fails.
             accepted.recv().await.unwrap().shutdown(Shutdown::Write).unwrap();
@@ -1113,9 +1171,7 @@ mod tests {
             .await
             .unwrap();
         let origin = listener.endpoint.url.clone();
-        let mut sender = browser(&listener, "/session?v=1", &origin, ip)
-            .await
-            .unwrap();
+        let mut sender = browser(&listener, "/session", &origin, ip).await.unwrap();
         browser_policy(&mut sender, false).await;
         advance_browser_idle(&mut sender).await;
         browser_send(&mut sender, ClientMessage::Pair { pin: None }).await;
@@ -1125,9 +1181,7 @@ mod tests {
         ));
         advance_browser_idle(&mut sender).await;
 
-        let mut idle = browser(&listener, "/session?v=1", &origin, ip)
-            .await
-            .unwrap();
+        let mut idle = browser(&listener, "/session", &origin, ip).await.unwrap();
         browser_policy(&mut idle, false).await;
         let request = {
             let next = listener.next();
@@ -1136,6 +1190,7 @@ mod tests {
             browser_send(
                 &mut sender,
                 ClientMessage::Request {
+                    media_version: 1,
                     sdp: browser_offer(),
                 },
             )
@@ -1173,10 +1228,12 @@ mod tests {
         ));
         for unexpected in [
             ClientMessage::Offer {
+                media_version: 1,
                 sdp: browser_offer(),
                 proof: None,
             },
             ClientMessage::Request {
+                media_version: 1,
                 sdp: browser_offer(),
             },
         ] {
@@ -1187,7 +1244,7 @@ mod tests {
             );
         }
         for signal in [
-            crate::media::Signal::Answer("answer".into()),
+            crate::media::Signal::Answer(1, "answer".into()),
             crate::media::Signal::Ice {
                 mline: 0,
                 candidate: String::new(),
@@ -1204,10 +1261,45 @@ mod tests {
             matches!(browser_reply(&mut sender).await, Reply::Ice {mline: 0, candidate} if candidate.is_empty())
         );
 
-        for sdp in ["malformed".into(), browser_offer().replace("VP8", "VP9")] {
-            let mut challenger = browser(&listener, "/session?v=1", &origin, ip)
+        client
+            .as_mut()
+            .unwrap()
+            .media_signal(crate::media::Signal::Connected);
+        for (media_version, sdp) in [
+            (2, browser_offer()),
+            (1, browser_offer().replace("VP8", "VP9")),
+        ] {
+            browser_send(
+                &mut sender,
+                ClientMessage::Offer {
+                    media_version,
+                    sdp,
+                    proof: None,
+                },
+            )
+            .await;
+            let active = client.as_mut().unwrap();
+            let input = timeout(Duration::from_secs(2), active.next())
                 .await
+                .unwrap()
                 .unwrap();
+            let reply = active
+                .message(input, &policy, |_, _| unreachable!())
+                .unwrap()
+                .unwrap();
+            respond(&mut client, &mut None, reply).await;
+            assert!(matches!(
+                browser_reply(&mut sender).await,
+                Reply::Rejected {}
+            ));
+            assert_eq!(
+                client.as_ref().unwrap().request.session(),
+                Session::Active(1)
+            );
+        }
+
+        for sdp in ["malformed".into(), browser_offer().replace("VP8", "VP9")] {
+            let mut challenger = browser(&listener, "/session", &origin, ip).await.unwrap();
             browser_policy(&mut challenger, false).await;
             browser_send(&mut challenger, ClientMessage::Pair { pin: None }).await;
             assert!(matches!(
@@ -1315,12 +1407,8 @@ mod tests {
                 .await
                 .unwrap();
             let origin = listener.endpoint.url.clone();
-            let mut paired = browser(&listener, "/session?v=1", &origin, ip)
-                .await
-                .unwrap();
-            let mut requesting = browser(&listener, "/session?v=1", &origin, ip)
-                .await
-                .unwrap();
+            let mut paired = browser(&listener, "/session", &origin, ip).await.unwrap();
+            let mut requesting = browser(&listener, "/session", &origin, ip).await.unwrap();
             for browser in [&mut paired, &mut requesting] {
                 browser_policy(browser, false).await;
                 browser_send(browser, ClientMessage::Pair { pin: None }).await;
@@ -1348,9 +1436,7 @@ mod tests {
                 ));
             }
 
-            let mut fresh = browser(&listener, "/session?v=1", &origin, ip)
-                .await
-                .unwrap();
+            let mut fresh = browser(&listener, "/session", &origin, ip).await.unwrap();
             browser_policy(&mut fresh, true).await;
             browser_send(&mut fresh, ClientMessage::Pair { pin: None }).await;
             assert!(matches!(
@@ -1389,7 +1475,7 @@ mod tests {
                 Session::Active(1)
             );
             policy.send_modify(|policy| assert!(policy.set_pin(None)));
-            super::super::access_changed(&mut access, revision).await;
+            super::super::pairing::access_changed(&mut access, revision).await;
             let initial = client.as_mut().unwrap();
             assert!(matches!(
                 initial
@@ -1427,23 +1513,22 @@ mod tests {
                 .unwrap();
             let origin = listener.endpoint.url.clone();
             assert!(
-                browser(&listener, "/session?v=1", "https://example.test", ip)
+                browser(&listener, "/session", "https://example.test", ip)
                     .await
                     .is_err()
             );
             assert!(
-                browser(&listener, "/native-session?v=1", &origin, ip)
+                browser(&listener, "/native-session", &origin, ip)
                     .await
                     .is_err()
             );
 
-            let mut early = browser(&listener, "/session?v=1", &origin, ip)
-                .await
-                .unwrap();
+            let mut early = browser(&listener, "/session", &origin, ip).await.unwrap();
             browser_policy(&mut early, true).await;
             browser_send(
                 &mut early,
                 ClientMessage::Request {
+                    media_version: 1,
                     sdp: browser_offer(),
                 },
             )
@@ -1458,9 +1543,7 @@ mod tests {
                     .is_err()
             );
 
-            let mut first = browser(&listener, "/session?v=1", &origin, ip)
-                .await
-                .unwrap();
+            let mut first = browser(&listener, "/session", &origin, ip).await.unwrap();
             browser_policy(&mut first, true).await;
             browser_send(&mut first, ClientMessage::Pair { pin: None }).await;
             assert!(matches!(
@@ -1528,14 +1611,12 @@ mod tests {
             let mut active = client.unwrap();
             active.recover();
 
-            let mut fresh = browser(&listener, "/session?v=1", &origin, ip)
-                .await
-                .unwrap();
+            let mut fresh = browser(&listener, "/session", &origin, ip).await.unwrap();
             let challenge = browser_policy(&mut fresh, true).await;
             browser_send(
                 &mut fresh,
                 ClientMessage::Resume {
-                    proof: pairing::mac(&resume, &pairing::proof_context(1, &challenge, 0, "")),
+                    proof: pairing::mac(&resume, &pairing::proof_context(1, &challenge, 0, None)),
                 },
             )
             .await;
@@ -1552,7 +1633,7 @@ mod tests {
             let other_challenge = pairing::random().unwrap();
             let unrelated = pairing::parse_secret(&pairing::mac(
                 &resume,
-                &pairing::proof_context(1, &other_challenge, 0, ""),
+                &pairing::proof_context(1, &other_challenge, 0, None),
             ))
             .unwrap();
             assert!(
@@ -1579,19 +1660,23 @@ mod tests {
             };
             assert!(pairing::verify_mac(
                 &resume,
-                &pairing::proof_context(1, &challenge, 1, ""),
+                &pairing::proof_context(1, &challenge, 1, None),
                 &pairing::parse_secret(&proof).unwrap()
             ));
 
             let offer = "v=0
 a=fingerprint:sha-256 00:01
 ";
-            let proof = pairing::mac(&resume, &pairing::proof_context(1, &challenge, 2, offer));
-            assert!(active.verify_offer(offer, Some(&proof)).is_ok());
-            assert!(active.verify_offer(offer, None).is_err());
+            let proof = pairing::mac(
+                &resume,
+                &pairing::proof_context(1, &challenge, 2, Some((1, offer))),
+            );
+            assert!(active.verify_offer(1, offer, Some(&proof)).is_ok());
+            assert!(active.verify_offer(1, offer, None).is_err());
+            assert!(active.verify_offer(2, offer, Some(&proof)).is_err());
             assert!(
                 active
-                    .verify_offer(&offer.replace("00:01", "00:02"), Some(&proof))
+                    .verify_offer(1, &offer.replace("00:01", "00:02"), Some(&proof))
                     .is_err()
             );
             assert!(matches!(
@@ -1650,9 +1735,7 @@ a=fingerprint:sha-256 00:01
                 Err(crate::sender::PairError::WrongPin),
             ));
             let start = Instant::now();
-            let mut first = browser(&listener, "/session?v=1", &origin, ip)
-                .await
-                .unwrap();
+            let mut first = browser(&listener, "/session", &origin, ip).await.unwrap();
             browser_policy(&mut first, true).await;
             browser_send(
                 &mut first,
@@ -1667,14 +1750,9 @@ a=fingerprint:sha-256 00:01
                     .is_err()
             );
 
-            let mut second = browser(
-                &listener,
-                "/session?v=1",
-                &origin,
-                Ipv4Addr::new(127, 0, 0, 2),
-            )
-            .await
-            .unwrap();
+            let mut second = browser(&listener, "/session", &origin, Ipv4Addr::new(127, 0, 0, 2))
+                .await
+                .unwrap();
             browser_policy(&mut second, true).await;
             browser_send(
                 &mut second,

@@ -11,7 +11,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{Interest, unix::AsyncFd};
 use tokio::sync::watch;
 
-use super::{MAX_PEERS, NearbyReceiver, PIN_KEY, SERVICE_TYPE, safe_name};
+use super::{MAX_PEERS, NearbyReceiver, SERVICE_TYPE, SERVICE_TYPES, Service, safe_name};
 
 const LOCAL: &CStr = c"local.";
 const RETRY_DELAY: Duration = Duration::from_secs(3);
@@ -237,7 +237,7 @@ fn txt_data(require_pin: bool) -> Vec<u8> {
     txt
 }
 
-fn pin_required(mut data: &[u8]) -> bool {
+fn property(mut data: &[u8], key: &str) -> Option<String> {
     while let Some((&len, remaining)) = data.split_first() {
         let Some((entry, rest)) = remaining.split_at_checked(usize::from(len)) else {
             break;
@@ -246,12 +246,14 @@ fn pin_required(mut data: &[u8]) -> bool {
             .iter()
             .position(|&byte| byte == b'=')
             .unwrap_or(entry.len());
-        if entry[..split].eq_ignore_ascii_case(PIN_KEY.as_bytes()) {
-            return entry.get(split..) == Some(b"=1");
+        if entry[..split].eq_ignore_ascii_case(key.as_bytes()) {
+            return std::str::from_utf8(entry.get(split + 1..)?)
+                .ok()
+                .map(str::to_owned);
         }
         data = rest;
     }
-    false
+    None
 }
 
 type RegistrationStatus = Mutex<Option<i32>>;
@@ -583,6 +585,7 @@ fn srv_endpoint(data: &[u8]) -> Option<(CString, u16)> {
 }
 
 struct Peer {
+    kind: &'static str,
     label: String,
     srv: Operation<Records>,
     txt: Operation<Records>,
@@ -590,8 +593,14 @@ struct Peer {
 }
 
 impl Peer {
-    fn new(connection: &Connection, interface: u32, service: &FoundService) -> io::Result<Self> {
+    fn new(
+        connection: &Connection,
+        interface: u32,
+        kind: &'static str,
+        service: &FoundService,
+    ) -> io::Result<Self> {
         Ok(Self {
+            kind,
             label: service.label.clone(),
             srv: query(connection, interface, &service.fullname, DNS_TYPE_SRV)?,
             txt: query(connection, interface, &service.fullname, DNS_TYPE_TXT)?,
@@ -633,8 +642,14 @@ impl Peer {
         if txt.values.is_empty() && !txt.missing_txt {
             return Ok(());
         }
-        let require_pin =
-            txt.values.len() == 1 && txt.values.first().is_some_and(|data| pin_required(data));
+        let Some(info) = Service::from_txt(self.kind, &self.label, |key| {
+            if txt.values.len() != 1 {
+                return None;
+            }
+            property(txt.values.first()?, key)
+        }) else {
+            return Ok(());
+        };
         let (_, v4, v6) = self.host.as_ref().unwrap();
         let v4 = v4.state.lock().unwrap();
         let v6 = v6.state.lock().unwrap();
@@ -651,11 +666,10 @@ impl Peer {
                     .ok()
                     .map(|bytes| IpAddr::from(Ipv6Addr::from(bytes)))
             }));
-        receivers.extend(ips.filter(|&ip| usable_ip(ip)).map(|ip| NearbyReceiver {
-            name: self.label.clone(),
-            address: SocketAddr::new(ip, port),
-            require_pin,
-        }));
+        receivers.extend(
+            ips.filter(|&ip| usable_ip(ip))
+                .map(|ip| info.at(SocketAddr::new(ip, port))),
+        );
         Ok(())
     }
 }
@@ -703,27 +717,30 @@ pub(super) async fn browse(
 
 async fn run_browse(updates: &watch::Sender<Vec<NearbyReceiver>>) -> io::Result<()> {
     let mut connection = Connection::new()?;
-    let kind = service_type();
-    let browse = Operation::start(
-        &connection,
-        BrowseResults::default(),
-        |raw, context| unsafe {
-            DNSServiceBrowse(
-                raw,
-                SHARE_CONNECTION,
-                0,
-                kind.as_ptr(),
-                LOCAL.as_ptr(),
-                browse_reply,
-                context,
-            )
-        },
-    )?;
-    let mut peers = HashMap::new();
-
+    let mut browsers = Vec::new();
+    for kind in SERVICE_TYPES {
+        let service = CString::new(kind).unwrap();
+        let browse = Operation::start(
+            &connection,
+            BrowseResults::default(),
+            |raw, context| unsafe {
+                DNSServiceBrowse(
+                    raw,
+                    SHARE_CONNECTION,
+                    0,
+                    service.as_ptr(),
+                    LOCAL.as_ptr(),
+                    browse_reply,
+                    context,
+                )
+            },
+        )?;
+        browsers.push((kind, browse, HashMap::new()));
+    }
     loop {
         connection.process().await?;
-        {
+        let mut current = Vec::new();
+        for (kind, browse, peers) in &mut browsers {
             let results = browse.state.lock().unwrap();
             if let Some(status) = results.error {
                 return Err(io::Error::other(format!("Bonjour error {status}")));
@@ -731,16 +748,15 @@ async fn run_browse(updates: &watch::Sender<Vec<NearbyReceiver>>) -> io::Result<
             peers.retain(|key, _| results.services.contains_key(key));
             for (key, service) in &results.services {
                 if !peers.contains_key(key)
-                    && let Ok(peer) = Peer::new(&connection, key.0, service)
+                    && let Ok(peer) = Peer::new(&connection, key.0, kind, service)
                 {
                     peers.insert(key.clone(), peer);
                 }
             }
-        }
-
-        let mut current = Vec::new();
-        for ((interface, _), peer) in &mut peers {
-            let _ = peer.receivers(&connection, *interface, &mut current);
+            drop(results);
+            for ((interface, _), peer) in peers {
+                let _ = peer.receivers(&connection, *interface, &mut current);
+            }
         }
         current.sort_unstable_by(|left, right| {
             (&left.name, left.address, left.require_pin).cmp(&(
@@ -772,6 +788,8 @@ mod tests {
 
     #[test]
     fn pin_hint_requires_a_valid_first_value() {
+        let pin_required =
+            |data: &[u8]| property(data, super::super::PIN_KEY).as_deref() == Some("1");
         assert!(pin_required(&txt_data(true)));
         assert!(!pin_required(&txt_data(false)));
         assert!(pin_required(b"\x03a=b\x05PIN=1"));

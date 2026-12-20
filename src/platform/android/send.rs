@@ -5,6 +5,7 @@ use super::{ACTIVITY, with_activity};
 use crate::capture::{BackgroundCast, Event};
 use crate::platform::casting::{Cancelled, Capabilities, Error, SourceKind};
 use crate::sender::{Admission, Decision, Status};
+use crate::tv::Destination;
 use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
@@ -56,7 +57,7 @@ fn status_from_parts(kind: i32, text: String) -> Status {
 struct Request {
     id: i64,
     reply: mpsc::UnboundedSender<Reply>,
-    admission: Admission,
+    admission: Option<Admission>,
 }
 
 static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
@@ -65,7 +66,9 @@ static CLOSED: AtomicBool = AtomicBool::new(false);
 struct Guard(i64);
 
 impl Guard {
-    fn start(admission: Admission) -> Result<(Self, mpsc::UnboundedReceiver<Reply>), Error> {
+    fn start(
+        admission: Option<Admission>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<Reply>), Error> {
         let mut active = REQUEST.lock().unwrap();
         if CLOSED.load(Ordering::Relaxed) {
             return Err("Activity closed".into());
@@ -107,8 +110,10 @@ fn stop_cast(id: i64) {
 }
 
 fn close_lease(id: i64) {
-    if let Some(request) = REQUEST.lock().unwrap().as_mut().filter(|r| r.id == id) {
-        request.admission.close_lease();
+    if let Some(request) = REQUEST.lock().unwrap().as_mut().filter(|r| r.id == id)
+        && let Some(admission) = &mut request.admission
+    {
+        admission.close_lease();
     }
 }
 
@@ -161,7 +166,7 @@ pub(crate) async fn capabilities() -> Result<Capabilities, Error> {
 
 pub(crate) async fn cast_to(
     _: Arc<Window>,
-    admission: Admission,
+    destination: Destination,
     kind: SourceKind,
     audio: bool,
     mut stopped: oneshot::Receiver<()>,
@@ -172,15 +177,25 @@ pub(crate) async fn cast_to(
         return Err("Screen source unavailable".into());
     }
     let (guard, mut results) = {
-        let encoded = zeroize::Zeroizing::new(admission.encode_transfer());
+        let (encoded, admission) = match destination {
+            Destination::Softscreen(admission) => (admission.encode_transfer(), Some(admission)),
+            Destination::Tv(target) => (serde_json::to_string(&target)?, None),
+        };
+        let encoded = zeroize::Zeroizing::new(encoded);
+        let tv = admission.is_none();
         let (guard, results) = Guard::start(admission)?;
         with_activity(|env, activity| {
-            let admission = env.new_string(encoded.as_str())?;
+            let destination = env.new_string(encoded.as_str())?;
             env.call_method(
                 activity,
                 jni::jni_str!("requestProjection"),
-                jni::jni_sig!("(JLjava/lang/String;Z)V"),
-                &[guard.0.into(), (&admission).into(), audio.into()],
+                jni::jni_sig!("(JLjava/lang/String;ZZ)V"),
+                &[
+                    guard.0.into(),
+                    (&destination).into(),
+                    tv.into(),
+                    audio.into(),
+                ],
             )?
             .v()
         })?;
@@ -249,7 +264,7 @@ extern "system" fn Java_dev_petris_softscreen_SoftscreenActivity_duplicateAdmiss
         .unwrap()
         .as_ref()
         .filter(|request| request.id == id)
-        .and_then(|request| request.admission.duplicate_socket())
+        .and_then(|request| request.admission.as_ref()?.duplicate_socket())
         .map_or(-1, IntoRawFd::into_raw_fd)
 }
 
@@ -259,8 +274,10 @@ extern "system" fn Java_dev_petris_softscreen_SoftscreenActivity_admissionSubmit
     _: JClass<'_>,
     id: i64,
 ) {
-    if let Some(request) = REQUEST.lock().unwrap().as_mut().filter(|r| r.id == id) {
-        request.admission.submitted();
+    if let Some(request) = REQUEST.lock().unwrap().as_mut().filter(|r| r.id == id)
+        && let Some(admission) = &mut request.admission
+    {
+        admission.submitted();
     }
 }
 

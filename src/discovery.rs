@@ -21,16 +21,24 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows as provider;
 
+mod direct;
+pub(crate) use direct::resolve;
+
 use std::io;
 use std::net::SocketAddr;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
 use winit::event_loop::EventLoopProxy;
 
 use crate::capture::{AccessPolicy, Event};
+use crate::tv::{Protocol, dlna};
 
 pub(crate) const SERVICE_TYPE: &str = "_softscreen._tcp";
+const CAST: &str = "_googlecast._tcp";
+const AIRPLAY: &str = "_airplay._tcp";
+const SERVICE_TYPES: [&str; 3] = [SERVICE_TYPE, CAST, AIRPLAY];
 pub(crate) const PIN_KEY: &str = "pin";
 /// The most receivers a provider keeps while browsing. It admits the first
 /// ones it finds and makes room only as they leave.
@@ -38,9 +46,67 @@ pub(crate) const MAX_PEERS: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NearbyReceiver {
+    pub protocol: Protocol,
     pub name: String,
     pub address: SocketAddr,
     pub require_pin: bool,
+}
+
+struct Service {
+    protocol: Protocol,
+    name: String,
+    require_pin: bool,
+}
+
+impl Service {
+    fn from_txt(
+        kind: &str,
+        label: &str,
+        property: impl Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
+        let mut name = label.to_owned();
+        let protocol = match kind {
+            SERVICE_TYPE => Protocol::Softscreen,
+            CAST => {
+                // Cast capability bit zero indicates video output.
+                if property("ca")?.parse::<u32>().ok()? & 1 == 0 {
+                    return None;
+                }
+                if let Some(friendly) = property("fn").filter(|s| !s.trim().is_empty()) {
+                    name = friendly;
+                }
+                Protocol::GoogleCast
+            }
+            AIRPLAY => {
+                // The first features word carries the screen mirroring flag.
+                let features = property("features")?;
+                let low = features.split(',').next()?;
+                let flags = match low.strip_prefix("0x").or_else(|| low.strip_prefix("0X")) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                    None => low.parse::<u32>().ok()?,
+                };
+                if flags & (1 << 7) == 0 {
+                    return None;
+                }
+                Protocol::AirPlay
+            }
+            _ => return None,
+        };
+        Some(Self {
+            protocol,
+            name: safe_name(&name),
+            require_pin: kind == SERVICE_TYPE && property(PIN_KEY).as_deref() == Some("1"),
+        })
+    }
+
+    fn at(&self, address: SocketAddr) -> NearbyReceiver {
+        NearbyReceiver {
+            protocol: self.protocol.clone(),
+            name: self.name.clone(),
+            address,
+            require_pin: self.require_pin,
+        }
+    }
 }
 
 pub(crate) type ListenerAddress = watch::Sender<Option<SocketAddr>>;
@@ -169,6 +235,7 @@ async fn update_advertisement(
                 return false;
             }
             *current = address.map(|address| NearbyReceiver {
+                protocol: Protocol::Softscreen,
                 name: name.clone(),
                 address,
                 require_pin,
@@ -200,24 +267,50 @@ async fn browse(
         }
         // Each activation has its own results, so late callbacks cannot
         // repopulate the list after Cast setup closes or reopens.
-        let mut results = updates.subscribe();
+        let (services, mut receivers) = watch::channel(Vec::new());
         let wake = || {
             let _ = proxy.send_event(Event::Frame);
         };
         let browsing = provider::browse(
-            active,
-            updates.clone(),
+            active.clone(),
+            services.clone(),
             #[cfg(target_os = "windows")]
             mdns,
         );
-        tokio::select! {
-            _ = browsing => (),
-            _ = async {
-                while results.changed().await.is_ok() {
+        let mut active = active;
+        let (ssdp, mut renderers) = watch::channel(Vec::new());
+        let refresh = async {
+            loop {
+                ssdp.send_replace(dlna::discover(None).await);
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        };
+        let combine = async {
+            loop {
+                tokio::select! {
+                    _ = receivers.changed() => {}
+                    _ = renderers.changed() => {}
+                }
+                let mut rows = receivers.borrow_and_update().clone();
+                rows.extend_from_slice(&renderers.borrow_and_update());
+                if updates.send_if_modified(|previous| {
+                    if *previous == rows {
+                        return false;
+                    }
+                    *previous = rows;
+                    true
+                }) {
                     wake();
                 }
-            } => (),
-        }
+            }
+        };
+        tokio::join!(browsing, async {
+            tokio::select! {
+                _ = active.wait_for(|enabled| !enabled) => {}
+                _ = refresh => {}
+                _ = combine => {}
+            }
+        });
         if updates.send_if_modified(|rows| {
             let had_rows = !rows.is_empty();
             rows.clear();
@@ -256,10 +349,11 @@ fn nearby(mut rows: Vec<NearbyReceiver>) -> Vec<NearbyReceiver> {
     rows.sort_unstable_by(|a, b| {
         a.address
             .cmp(&b.address)
+            .then_with(|| a.protocol.cmp(&b.protocol))
             .then_with(|| b.require_pin.cmp(&a.require_pin))
             .then_with(|| a.name.cmp(&b.name))
     });
-    rows.dedup_by_key(|row| row.address);
+    rows.dedup_by(|a, b| a.address == b.address && a.protocol == b.protocol);
     rows.sort_by_cached_key(|row| (row.name.to_lowercase(), row.address));
     rows
 }
@@ -270,6 +364,7 @@ mod tests {
 
     fn peer(name: &str, address: &str, require_pin: bool) -> NearbyReceiver {
         NearbyReceiver {
+            protocol: Protocol::Softscreen,
             name: name.into(),
             address: address.parse().unwrap(),
             require_pin,
@@ -291,6 +386,47 @@ mod tests {
             other_port.clone(),
         ];
         assert_eq!(nearby(rows), [first, studio, other_port, other_host]);
+    }
+
+    #[test]
+    fn nearby_preserves_protocols_and_distinct_renderer_locations() {
+        let mut rows = Vec::new();
+        for protocol in [
+            Protocol::Softscreen,
+            Protocol::GoogleCast,
+            Protocol::AirPlay,
+            Protocol::Dlna {
+                location: "http://192.0.2.1:8443/first".into(),
+            },
+            Protocol::Dlna {
+                location: "http://192.0.2.1:8443/second".into(),
+            },
+        ] {
+            let mut row = peer("Display", "192.0.2.1:8443", false);
+            row.protocol = protocol;
+            rows.extend([row.clone(), row]);
+        }
+        assert_eq!(nearby(rows).len(), 5);
+    }
+
+    #[test]
+    fn video_capabilities_exclude_speakers_and_require_screen_mirroring() {
+        for (kind, key, value, shown) in [
+            (CAST, "ca", "5", true),
+            (CAST, "ca", "4", false),
+            (CAST, "ca", "36", false),
+            (CAST, "ca", "invalid", false),
+            (AIRPLAY, "features", "0x5A7FFFF7,0x1E", true),
+            (AIRPLAY, "features", "0x200,0x80", false),
+            (AIRPLAY, "features", "0x1", false),
+            (AIRPLAY, "features", "128", true),
+            (AIRPLAY, "features", "", false),
+        ] {
+            let info = Service::from_txt(kind, "Display", |k| (k == key).then(|| value.into()));
+            assert_eq!(info.is_some(), shown, "{kind} {value}");
+        }
+        assert!(Service::from_txt(CAST, "Speaker", |_| None).is_none());
+        assert!(Service::from_txt(AIRPLAY, "Speaker", |_| None).is_none());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, instance_name_unesca
 use tokio::sync::watch;
 
 use super::publish::{RETRY_DELAY, quit_within_budget, shutdown};
-use super::{MAX_PEERS, NearbyReceiver, PIN_KEY, SERVICE_TYPE, safe_name};
+use super::{MAX_PEERS, NearbyReceiver, SERVICE_TYPES, Service};
 
 const MAX_ADDRESSES: usize = 8;
 
@@ -38,15 +38,18 @@ pub(super) async fn browse(
 }
 
 async fn scan(daemon: &ServiceDaemon, updates: &watch::Sender<Vec<NearbyReceiver>>) {
-    let events = match daemon.browse(&format!("{SERVICE_TYPE}.local.")) {
-        Ok(events) => events,
-        Err(error) => {
-            eprintln!("mDNS browse: {error}");
-            return;
-        }
+    let [softscreen, cast, airplay] =
+        SERVICE_TYPES.map(|kind| daemon.browse(&format!("{kind}.local.")));
+    let (Ok(softscreen), Ok(cast), Ok(airplay)) = (softscreen, cast, airplay) else {
+        eprintln!("Cannot start mDNS browse");
+        return;
     };
     let mut peers = HashMap::<String, Vec<NearbyReceiver>>::new();
-    while let Ok(event) = events.recv_async().await {
+    while let Ok(event) = tokio::select! {
+        result = softscreen.recv_async() => result,
+        result = cast.recv_async() => result,
+        result = airplay.recv_async() => result,
+    } {
         match event {
             ServiceEvent::ServiceResolved(service) => {
                 if peers.len() == MAX_PEERS && !peers.contains_key(&service.fullname) {
@@ -84,8 +87,13 @@ fn receivers(service: &ResolvedService) -> Vec<NearbyReceiver> {
     if service.port == 0 {
         return Vec::new();
     }
-    let name = safe_name(&instance_name_unescaped(&service.fullname));
-    let require_pin = service.get_property_val_str(PIN_KEY) == Some("1");
+    let Some(info) = Service::from_txt(
+        service.ty_domain.trim_end_matches(".local."),
+        &instance_name_unescaped(&service.fullname),
+        |key| service.get_property_val_str(key).map(str::to_owned),
+    ) else {
+        return Vec::new();
+    };
     let mut seen = HashSet::new();
     service
         .get_addresses()
@@ -93,11 +101,7 @@ fn receivers(service: &ResolvedService) -> Vec<NearbyReceiver> {
         .filter_map(|ip| usable_ip(ip.to_ip_addr()))
         .filter(|ip| seen.insert(*ip))
         .take(MAX_ADDRESSES)
-        .map(|ip| NearbyReceiver {
-            name: name.clone(),
-            address: SocketAddr::new(ip, service.port),
-            require_pin,
-        })
+        .map(|ip| info.at(SocketAddr::new(ip, service.port)))
         .collect()
 }
 
@@ -114,6 +118,7 @@ fn usable_ip(ip: IpAddr) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::discovery::{PIN_KEY, SERVICE_TYPE};
 
     #[test]
     fn nearby_treats_version_hints_as_advisory() {
@@ -133,6 +138,7 @@ mod tests {
             assert_eq!(
                 receivers(&service),
                 [NearbyReceiver {
+                    protocol: crate::tv::Protocol::Softscreen,
                     name: "Room".into(),
                     address: "192.0.2.10:8443".parse().unwrap(),
                     require_pin: true,

@@ -197,9 +197,18 @@ impl Access {
         &self.device_name
     }
 
-    pub fn set_video_limit(&self, limit: Option<std::num::NonZeroU32>) {
+    pub fn set_video_limits(
+        &self,
+        maximum: Option<crate::pairing::Resolution>,
+        display: Option<crate::pairing::Resolution>,
+    ) {
         self.policy.send_if_modified(|policy| {
-            std::mem::replace(&mut policy.max_video_side_px, limit) != limit
+            if policy.max_resolution == maximum && policy.display_resolution == display {
+                return false;
+            }
+            policy.max_resolution = maximum;
+            policy.display_resolution = display;
+            true
         });
     }
 
@@ -393,6 +402,30 @@ mod tests {
         access.set_keep(&mut settings, false);
         save(&path, &settings).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("saved_pin"));
+    }
+
+    #[test]
+    fn display_changes_update_media_limits_without_invalidating_admission() {
+        use crate::pairing::Resolution;
+
+        let (access, mut listener) = Access::new(&Settings::default(), "Receiver".into()).unwrap();
+        let initial = *listener.borrow_and_update();
+        let gpu = Resolution::new(8192, 8192);
+        let desktop = Resolution::new(3840, 2160);
+        access.set_video_limits(gpu, desktop);
+        assert!(listener.has_changed().unwrap());
+        let updated = *listener.borrow_and_update();
+        assert_eq!(updated.display_resolution, desktop);
+        assert_eq!(updated.max_resolution, gpu);
+        assert_eq!(updated.revision(), initial.revision());
+        assert_eq!(updated.pin(), initial.pin());
+
+        access.set_video_limits(gpu, desktop);
+        assert!(!listener.has_changed().unwrap());
+        access.set_video_limits(gpu, None);
+        assert!(listener.has_changed().unwrap());
+        assert_eq!(listener.borrow().display_resolution, None);
+        assert_eq!(listener.borrow().max_resolution, gpu);
     }
 
     #[test]

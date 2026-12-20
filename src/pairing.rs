@@ -27,18 +27,95 @@ pub(crate) const UPDATE_GUIDANCE: &str =
 pub(crate) const INVALID_REPLY: &str = "The receiver sent an invalid message. Update both devices.";
 const INVALID_ADMISSION_GUIDANCE: &str = "The receiver did not accept this pairing. Pair again.";
 
-pub(crate) fn parse_version(value: &str) -> Option<u16> {
-    if value.starts_with('0') || !value.bytes().all(|digit| digit.is_ascii_digit()) {
-        return None;
+// Axum selects the first match in server preference order.
+pub(crate) const SIGNALING: &[u16] = &[VERSION];
+
+pub(crate) fn protocol(version: u16) -> String {
+    format!("softscreen.v{version}")
+}
+
+pub(crate) fn selected(protocol_header: &axum::http::HeaderValue) -> Option<u16> {
+    SIGNALING
+        .iter()
+        .copied()
+        .find(|&v| *protocol_header == protocol(v))
+}
+
+pub(crate) fn app_version() -> String {
+    option_env!("SOFTSCREEN_VERSION")
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .into()
+}
+
+#[cfg(test)]
+#[allow(clippy::result_large_err)]
+pub(crate) fn select_test_protocol(
+    request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+    mut response: tokio_tungstenite::tungstenite::handshake::server::Response,
+) -> Result<
+    tokio_tungstenite::tungstenite::handshake::server::Response,
+    tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
+> {
+    use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
+    assert_eq!(request.headers()[SEC_WEBSOCKET_PROTOCOL], "softscreen.v1");
+    response
+        .headers_mut()
+        .insert(SEC_WEBSOCKET_PROTOCOL, "softscreen.v1".parse().unwrap());
+    Ok(response)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Resolution {
+    pub width: NonZeroU32,
+    pub height: NonZeroU32,
+}
+
+impl Resolution {
+    pub fn new(width: u32, height: u32) -> Option<Self> {
+        Some(Self {
+            width: width.try_into().ok()?,
+            height: height.try_into().ok()?,
+        })
     }
-    value.parse().ok()
+
+    pub fn fit(display: Option<Self>, limit: Option<Self>) -> Option<Self> {
+        match (display, limit) {
+            (Some(a), Some(b)) => Some(Self {
+                width: a.width.min(b.width),
+                height: a.height.min(b.height),
+            }),
+            _ => display.or(limit),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MediaCapability {
+    pub version: u16,
+    #[serde(deserialize_with = "ReceiveCodecs::from_object")]
+    pub receive_codecs: ReceiveCodecs,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_resolution: Option<Resolution>,
+}
+
+fn valid_media(media: &[MediaCapability]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    media
+        .iter()
+        .all(|m| m.version > 0 && seen.insert(m.version) && m.receive_codecs.valid())
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReceiveCodecs {
     pub video: Vec<String>,
@@ -84,6 +161,9 @@ impl ReceiveCodecs {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ClientMessage {
+    Hello {
+        app_version: String,
+    },
     Pair {
         #[serde(
             default,
@@ -106,9 +186,11 @@ pub(crate) enum ClientMessage {
         proof: String,
     },
     Request {
+        media_version: u16,
         sdp: String,
     },
     Offer {
+        media_version: u16,
         sdp: String,
         #[serde(
             default,
@@ -129,14 +211,14 @@ pub(crate) enum ClientMessage {
 pub(crate) enum Reply {
     Policy {
         version: u16,
-        #[serde(deserialize_with = "ReceiveCodecs::from_object")]
-        receive_codecs: ReceiveCodecs,
+        app_version: String,
+        media: Vec<MediaCapability>,
         #[serde(
             default,
             deserialize_with = "present",
             skip_serializing_if = "Option::is_none"
         )]
-        max_video_side_px: Option<NonZeroU32>,
+        display_resolution: Option<Resolution>,
         require_pin: bool,
         #[serde(
             default,
@@ -145,6 +227,16 @@ pub(crate) enum Reply {
         )]
         challenge: Option<String>,
     },
+    Capabilities {
+        media: Vec<MediaCapability>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        display_resolution: Option<Resolution>,
+    },
+    Rejected {},
     PakeResponse {
         message: String,
     },
@@ -168,6 +260,7 @@ pub(crate) enum Reply {
     },
     Stopped {},
     Answer {
+        media_version: u16,
         sdp: String,
         #[serde(
             default,
@@ -212,6 +305,7 @@ impl ClientMessage {
             && let Ok(message) = serde_json::from_str(text)
         {
             let valid = match &message {
+                Self::Hello { app_version } => !app_version.trim().is_empty(),
                 Self::Pair { pin } => pin.as_deref().is_none_or(valid_pin),
                 Self::PakeStart { message } => {
                     decode_pake::<CredentialRequestLen<Suite>>(message).is_ok()
@@ -239,10 +333,16 @@ impl Reply {
         {
             let valid = match &reply {
                 Self::Policy {
-                    receive_codecs,
+                    media,
+                    app_version,
                     challenge,
                     ..
-                } => receive_codecs.valid() && challenge.as_deref().is_none_or(valid_hex),
+                } => {
+                    !app_version.trim().is_empty()
+                        && valid_media(media)
+                        && challenge.as_deref().is_none_or(valid_hex)
+                }
+                Self::Capabilities { media, .. } => valid_media(media),
                 Self::Admitted { admission } => valid_hex(admission),
                 Self::Granted { resume_key } => valid_hex(resume_key),
                 Self::Resumed { proof } => valid_hex(proof),
@@ -264,9 +364,8 @@ impl Reply {
 
     pub fn native_policy(
         text: &str,
-        offered: u16,
-        pinned: bool,
-    ) -> Result<(u16, bool, Option<NonZeroU32>), Error> {
+        negotiated: u16,
+    ) -> Result<(bool, Vec<MediaCapability>, Option<Resolution>), Error> {
         #[derive(Deserialize)]
         struct Header {
             #[serde(rename = "type")]
@@ -291,18 +390,18 @@ impl Reply {
                 if selected == 0 {
                     return Err(INVALID_REPLY.into());
                 }
-                if selected != VERSION || selected > offered || (pinned && selected != offered) {
+                if selected != negotiated {
                     return Err(UPDATE_GUIDANCE.into());
                 }
                 if let Self::Policy {
-                    version,
+                    media,
                     require_pin,
                     challenge: None,
-                    max_video_side_px,
+                    display_resolution,
                     ..
                 } = Self::parse(text)?
                 {
-                    return Ok((version, require_pin, max_video_side_px));
+                    return Ok((require_pin, media, display_resolution));
                 }
             }
             _ => (),
@@ -406,11 +505,19 @@ pub(crate) fn login_context(version: u16, binding: &Secret) -> [u8; 34] {
     context
 }
 
-pub(crate) fn proof_context(version: u16, binding: &Secret, direction: u8, sdp: &str) -> Vec<u8> {
-    let mut context = Vec::with_capacity(35 + sdp.len());
+pub(crate) fn proof_context(
+    version: u16,
+    binding: &Secret,
+    direction: u8,
+    media: Option<(u16, &str)>,
+) -> Vec<u8> {
+    let mut context = Vec::with_capacity(35 + media.map_or(0, |(_, sdp)| 2 + sdp.len()));
     context.extend_from_slice(&login_context(version, binding));
     context.push(direction);
-    context.extend_from_slice(sdp.as_bytes());
+    if let Some((media_version, sdp)) = media {
+        context.extend_from_slice(&media_version.to_be_bytes());
+        context.extend_from_slice(sdp.as_bytes());
+    }
     context
 }
 
@@ -596,7 +703,7 @@ mod tests {
             r#"{"type":"begin","admission":"00"}"#,
             r#"{"type":"pake_start","message":"AA=="}"#,
             r#"{"type":"pake_finish","message":"AB"}"#,
-            r#"{"type":"offer","sdp":"v=0","proof":null}"#,
+            r#"{"type":"offer","media_version":1,"sdp":"v=0","proof":null}"#,
             r#"{"type":"open","extra":0}"#,
             r#"{"type":"stop","t\u0079pe":"open"}"#,
             r#"{"type":0}"#,
@@ -607,7 +714,7 @@ mod tests {
             r#"{"type":"stopped","extra":true}"#,
             r#"{"type":"wrong_pin","extra":true}"#,
             r#"{"type":"stopped","t\u0079pe":"stopped"}"#,
-            r#"{"type":"answer","sdp":"","proof":null}"#,
+            r#"{"type":"answer","media_version":1,"sdp":"","proof":null}"#,
             r#"{"type":"ice","mline":0.0,"candidate":""}"#,
             r#"{"type":"granted","resume_key":"abc"}"#,
             r#"{"type":"busy"}"#,
@@ -620,12 +727,12 @@ mod tests {
             serde_json::to_string(&ClientMessage::Pair { pin: None }).unwrap(),
             r#"{"type":"pair"}"#
         );
-        let browser_policy = r#"{"type":"policy","version":1,"require_pin":false,"receive_codecs":{"video":["av1","vp8"],"audio":[]},"max_video_side_px":4294967295,"challenge":"abababababababababababababababababababababababababababababababab"}"#;
+        let browser_policy = r#"{"type":"policy","version":1,"require_pin":false,"app_version":"1","media":[{"version":1,"receive_codecs":{"video":["av1","vp8"],"audio":[]},"max_resolution":{"width":4294967295,"height":2160}}],"challenge":"abababababababababababababababababababababababababababababababab"}"#;
         assert!(matches!(
             Reply::parse(browser_policy),
             Ok(Reply::Policy { .. })
         ));
-        let mut frame = String::from(r#"{"type":"offer","sdp":""#);
+        let mut frame = String::from(r#"{"type":"offer","media_version":1,"sdp":""#);
         frame.push_str(&"x".repeat(MESSAGE_LIMIT - frame.len() - 2));
         frame.push_str("\"}");
         assert!(ClientMessage::parse(&frame).is_ok());
@@ -647,30 +754,21 @@ mod tests {
 
     #[test]
     fn native_bootstrap_selects_version_before_checking_the_schema() {
-        let policy = r#"{"type":"policy","version":1,"require_pin":false,"receive_codecs":{"video":["vp8","x.2"],"audio":[]}}"#;
-        assert_eq!(
-            Reply::native_policy(policy, 10, false).unwrap(),
-            (1, false, None)
-        );
-        let limited = policy.replace(
-            "\"version\":1",
-            r#""version":1,"max_video_side_px":4294967295"#,
-        );
-        assert_eq!(
-            Reply::native_policy(&limited, 1, true).unwrap().2,
-            NonZeroU32::new(u32::MAX)
-        );
-        assert!(Reply::native_policy(policy, 10, true).is_err());
+        let policy = r#"{"type":"policy","version":1,"require_pin":false,"app_version":"1","media":[{"version":1,"receive_codecs":{"video":["vp8","x.2"],"audio":[]}}]}"#;
+        let (_, media, display) = Reply::native_policy(policy, 1).unwrap();
+        assert_eq!(media.len(), 1);
+        assert_eq!(display, None);
+        assert!(Reply::native_policy(policy, 10).is_err());
         let unsupported = r#"{"type":"error","code":"unsupported_version","message":"Use v2."}"#;
         assert_eq!(
-            Reply::native_policy(unsupported, 1, false)
+            Reply::native_policy(unsupported, 1)
                 .unwrap_err()
                 .to_string(),
             UPDATE_GUIDANCE
         );
         let duplicate_version = r#"{"type":"policy","version":2,"versio\u006e":2,"require_pin":false,"receive_codecs":{"video":[],"audio":[]},"challenge":"abababababababababababababababababababababababababababababababab"}"#;
         assert_eq!(
-            Reply::native_policy(duplicate_version, 1, false)
+            Reply::native_policy(duplicate_version, 1)
                 .unwrap_err()
                 .to_string(),
             INVALID_REPLY
@@ -684,9 +782,7 @@ mod tests {
             let frame =
                 serde_json::json!({"type": "error", "code": code, "message": "detail"}).to_string();
             assert_eq!(
-                Reply::native_policy(&frame, 1, false)
-                    .unwrap_err()
-                    .to_string(),
+                Reply::native_policy(&frame, 1).unwrap_err().to_string(),
                 INVALID_REPLY
             );
         }
@@ -695,9 +791,15 @@ mod tests {
             policy.replace("\"type\":", r#""t\u0079pe":"policy","type":"#),
             policy.replace("\"version\":1", r#""version":"1""#),
             policy.replace("\"version\":1", r#""version":1.0"#),
-            policy.replace("\"version\":1", r#""version":1,"max_video_side_px":8192e0"#),
-            policy.replace("\"version\":1", r#""version":1,"max_video_side_px":0"#),
-            policy.replace("\"version\":1", r#""version":1,"max_video_side_px":null"#),
+            policy.replace(
+                "\"version\":1",
+                r#""version":1,"display_resolution":{"width":8192e0,"height":10}"#,
+            ),
+            policy.replace(
+                "\"version\":1",
+                r#""version":1,"display_resolution":{"width":0,"height":10}"#,
+            ),
+            policy.replace("\"version\":1", r#""version":1,"display_resolution":null"#),
             policy.replace("\"version\":1", r#""version":1,"challenge":null"#),
             policy.replace("\"audio\":[]", r#""audio":[],"data":[]"#),
             policy.replace(r#"{"video":["vp8","x.2"],"audio":[]}"#, r#"[["vp8"],[]]"#),
@@ -705,9 +807,7 @@ mod tests {
             policy.replace("\"x.2\"", "\"VP8\""),
         ] {
             assert_eq!(
-                Reply::native_policy(&frame, 1, false)
-                    .unwrap_err()
-                    .to_string(),
+                Reply::native_policy(&frame, 1).unwrap_err().to_string(),
                 INVALID_REPLY,
                 "{frame}"
             );
@@ -732,28 +832,34 @@ mod tests {
             (
                 2,
                 "v=0\r\n",
-                "5c2e2b8e10d3f8677e0803e67b21d8bd600b6dee77885779d4ea964b562303f6",
+                "22579016dfb9881afcc87d96be87eaa402df3293e3bf54fa4fa21ba6ef6831d0",
             ),
             (
                 3,
                 "v=0\r\n",
-                "3b57c74dcf2241557ad7a8b7b0b10e7a3f2b9d085fff4e43367b7492b1cbe8c1",
+                "fac1bb8070cccf1a248d6ccb9f4c77a0adfb012c4399141d3fd04aacc3f5b608",
             ),
         ] {
+            let media = (direction >= 2).then_some((1, sdp));
             assert_eq!(
-                mac(&key, &proof_context(1, &binding, direction, sdp)),
+                mac(&key, &proof_context(1, &binding, direction, media)),
                 expected
             );
             let proof = parse_secret(expected).unwrap();
             assert!(!verify_mac(
                 &key,
-                &proof_context(2, &binding, direction, sdp),
+                &proof_context(2, &binding, direction, media),
                 &proof
             ));
             if direction >= 2 {
                 assert!(!verify_mac(
                     &key,
-                    &proof_context(1, &binding, direction, "v=0\n"),
+                    &proof_context(1, &binding, direction, Some((2, sdp))),
+                    &proof
+                ));
+                assert!(!verify_mac(
+                    &key,
+                    &proof_context(1, &binding, direction, Some((1, "v=0\n"))),
                     &proof
                 ));
             }

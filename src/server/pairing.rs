@@ -46,7 +46,7 @@ pub(super) struct CastRequest {
     pub socket: Socket,
     pub peer: Peer,
     pub revision: u64,
-    pub sdp: Option<String>,
+    pub sdp: Option<(u16, String)>,
 }
 
 pub(super) enum Incoming {
@@ -275,12 +275,13 @@ impl Pairing {
         mut socket: Socket,
         transport: Transport,
         native: bool,
+        version: u16,
         incoming: mpsc::Sender<Incoming>,
     ) {
         let peer = Peer {
             issuer: transport.issuer.clone(),
             native,
-            version: pairing::VERSION,
+            version,
         };
         let context = if native {
             Arc::clone(&transport.binding)
@@ -348,21 +349,31 @@ impl Pairing {
         context: &Secret,
     ) -> Result<Option<Ready>, Error> {
         let policy = *self.access.borrow();
+        socket.update_resolution(policy);
         let announced = send(
             socket,
             Reply::Policy {
                 require_pin: policy.pin().is_some(),
                 version: peer.version,
-                max_video_side_px: policy.max_video_side_px,
-                receive_codecs: crate::media::receive_codecs(
-                    crate::media::Worker::start().init_error.is_none(),
-                ),
+                app_version: pairing::app_version(),
+                display_resolution: policy.display_resolution,
+                media: if crate::media::Worker::start().init_error.is_none() {
+                    crate::media::capabilities(policy.max_resolution)
+                } else {
+                    Vec::new()
+                },
                 challenge: (!peer.native).then(|| HEXLOWER.encode(context.as_ref())),
             },
         )
         .await;
         if announced {
-            self.authenticate(socket, transport, peer).await
+            match read(socket).await? {
+                Some(ClientMessage::Hello { .. }) => {
+                    self.authenticate(socket, transport, peer).await
+                }
+                None => Ok(None),
+                _ => Err("Expected the sender application version.".into()),
+            }
         } else {
             Ok(None)
         }
@@ -481,9 +492,9 @@ impl Pairing {
             }
         };
         match message {
-            Some(ClientMessage::Request { sdp }) => Ok(Some(Ready::Request {
+            Some(ClientMessage::Request { media_version, sdp }) => Ok(Some(Ready::Request {
                 revision,
-                sdp: Some(sdp),
+                sdp: Some((media_version, sdp)),
             })),
             None => Ok(None),
             _ => Err("Expected a cast request.".into()),
@@ -492,7 +503,10 @@ impl Pairing {
 }
 
 enum Ready {
-    Request { revision: u64, sdp: Option<String> },
+    Request {
+        revision: u64,
+        sdp: Option<(u16, String)>,
+    },
     Resume(Secret),
 }
 

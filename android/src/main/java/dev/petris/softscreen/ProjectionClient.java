@@ -196,17 +196,25 @@ final class ProjectionClient implements IBinder.DeathRecipient {
         activity.unbindService(bound);
     }
 
-    // The picker result callback gives the service its own socket before
-    // activity teardown can close the admission.
-    void start(long id, Intent consent, String admission, boolean audio) {
+    void start(long id, Intent start) {
+        boolean tv = start.hasExtra("tv");
         Launch bound = launch;
-        if (bound == null || bound.id != id || bound.binder == null) {
+        if (!tv && (bound == null || bound.id != id || bound.binder == null)) {
             SoftscreenActivity.castStatus(id, "Screen sharing service unavailable", true, true);
             return;
         }
         unwatch();
         active = id;
         try {
+            start.putExtra("observer", observer);
+            if (tv) {
+                if (activity.startForegroundService(start) == null) {
+                    finish(id, "Screen sharing service unavailable", true);
+                }
+                return;
+            }
+
+            // Give the service its own socket before activity teardown can close the admission.
             int fd = SoftscreenActivity.duplicateAdmissionSocket(id);
             if (fd == -1) {
                 finish(id, "Screen sharing admission closed", true);
@@ -214,9 +222,6 @@ final class ProjectionClient implements IBinder.DeathRecipient {
             }
             ParcelFileDescriptor socket = ParcelFileDescriptor.adoptFd(fd);
             try {
-                Intent start = new Intent(activity, ProjectionService.class)
-                    .putExtra("id", id).putExtra("consent", consent).putExtra("admission", admission)
-                    .putExtra("audio", audio).putExtra("observer", observer);
                 ProjectionService.launch(bound.binder, start, socket);
                 SoftscreenActivity.admissionSubmitted(id);
             } finally {

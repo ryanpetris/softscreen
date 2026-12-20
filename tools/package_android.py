@@ -21,7 +21,8 @@ GST_APIS = ("glib-2.0", "gobject-2.0", "gio-2.0", "gstreamer-1.0", "gstreamer-ba
             "gstreamer-webrtc-1.0")
 GST_COMPONENTS = ("gstreamer-1.0", "gst-android-1.0", "gst-plugins-base-1.0", "gst-plugins-good-1.0",
                   "gst-plugins-bad-1.0", "glib", "libffi", "libiconv", "libnice", "libsrtp",
-                  "libvpx", "openssl", "opus", "orc", "pcre2", "proxy-libintl", "zlib")
+                  "libvpx", "openh264", "openssl", "opus", "orc", "pcre2", "proxy-libintl",
+                  "vo-aacenc", "zlib")
 # The r30 toolchain's aosp_manifest_16134705.xml pins both LLVM repositories.
 NDK_LIBCXX = {
     "name": "Android NDK libc++", "version": "30.0.16248370",
