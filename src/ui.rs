@@ -226,7 +226,7 @@ impl Ui {
         let mut ui = Self {
             shell: platform::SHELL,
             send: SendPanel::default(),
-            role: settings.role,
+            role: settings.role(),
             confirm: None,
             yielding: None,
             receive_after_stop: false,
@@ -379,6 +379,8 @@ impl Ui {
             // Pressing Cast again stays in Cast after a stop asked to
             // receive, and checks the sources again once the stop ends.
             (Role::Cast, Role::Cast) => {
+                self.settings.set_role(Role::Cast);
+                self.save_settings();
                 if std::mem::take(&mut self.receive_after_stop) {
                     self.send.discover();
                 }
@@ -411,10 +413,10 @@ impl Ui {
         if yields {
             // Cast on a desktop has the header, so the window is framed again
             // when it returns to Receive.
-            if self.shell == Shell::Custom && self.settings.layout == Layout::Immersive {
-                self.settings.layout = Layout::Framed;
+            if self.shell == Shell::Custom && self.settings.layout() == Layout::Immersive {
+                self.settings.set_layout(Layout::Framed);
             }
-            self.settings.role = Role::Cast;
+            self.settings.set_role(Role::Cast);
             self.save_settings();
             self.send.discover();
         } else {
@@ -435,8 +437,8 @@ impl Ui {
     /// Starts the listener after the platform confirms no cast is active.
     fn receive(&mut self) {
         self.role = Role::Receive;
-        if self.settings.role != Role::Receive {
-            self.settings.role = Role::Receive;
+        if self.settings.role() != Role::Receive {
+            self.settings.set_role(Role::Receive);
             self.save_settings();
         }
         self.receive_after_stop = false;
@@ -508,11 +510,11 @@ impl Ui {
 
     /// Inhibits screen blanking for as long as the option is on.
     fn update_inhibition(&self) {
-        let _ = self.inhibition.send(self.settings.inhibit);
+        let _ = self.inhibition.send(self.settings.inhibit());
     }
 
     pub fn orientation(&self) -> Orientation {
-        self.settings.orientation
+        self.settings.orientation()
     }
 
     pub fn close_receiver(&mut self) {
@@ -528,9 +530,9 @@ impl Ui {
 
     pub fn save_window_size(&mut self) {
         if let Some(size) = self.window_size
-            && self.settings.window_size != Some(size)
+            && self.settings.window_size() != Some(size)
         {
-            self.settings.window_size = Some(size);
+            self.settings.set_window_size(size);
             self.save_settings();
         }
     }
@@ -551,7 +553,7 @@ impl Ui {
         match self.shell {
             Shell::Mobile => true,
             _ if self.role == Role::Cast => false,
-            Shell::Custom => self.settings.layout == Layout::Immersive || fullscreen,
+            Shell::Custom => self.settings.layout() == Layout::Immersive || fullscreen,
             Shell::Native => fullscreen,
         }
     }
@@ -585,7 +587,7 @@ impl Ui {
     /// Whether the next frame draws any interface.
     pub fn visible(&self, window: &Window) -> bool {
         !self.immersive(window.fullscreen().is_some())
-            || self.settings.stats
+            || self.settings.stats()
             || self.pin_shown()
             || self.shown > 0.0
             || self.awake()
@@ -607,7 +609,7 @@ impl Ui {
         mode: VideoFormat,
     ) -> Option<Geometry> {
         Geometry::new(
-            self.settings.scale,
+            self.settings.scale(),
             video_area(top, screen),
             self.orientation().size([mode.width, mode.height]),
         )
@@ -862,16 +864,17 @@ impl Ui {
             self.cast_card(ui, top == 0.0);
         } else if mode.is_none() {
             self.idle_card(ui, top == 0.0);
-        } else if self.settings.stats
+        } else if self.settings.stats()
             && let Some(mode) = mode
             && let Some(toggled) =
                 readout(&ctx, top, mode, stats, &audio.readings(), &self.settings)
         {
-            let open = match toggled {
-                Breakdown::Latency => &mut self.settings.breakdown,
-                Breakdown::Audio => &mut self.settings.audio_breakdown,
-            };
-            *open = !*open;
+            match toggled {
+                Breakdown::Latency => self.settings.set_breakdown(!self.settings.breakdown()),
+                Breakdown::Audio => self
+                    .settings
+                    .set_audio_breakdown(!self.settings.audio_breakdown()),
+            }
             self.save_settings();
         }
         if self.pin_shown() {
@@ -948,7 +951,7 @@ impl Ui {
                         if self.shell == Shell::Custom
                             && icon_button(ui, icon::MONITOR_PLAY, "Immersive Layout").clicked()
                         {
-                            self.settings.layout = Layout::Immersive;
+                            self.settings.set_layout(Layout::Immersive);
                             self.save_settings();
                         }
                         ui.add_space(8.0);
@@ -1154,10 +1157,8 @@ impl Ui {
     fn window_controls(&mut self, ui: &mut egui::Ui, window: &Window) {
         if self.shell == Shell::Custom {
             if icon_button(ui, icon::APP_WINDOW, "Framed Layout").clicked() {
-                if self.settings.layout != Layout::Framed {
-                    self.settings.layout = Layout::Framed;
-                    self.save_settings();
-                }
+                self.settings.set_layout(Layout::Framed);
+                self.save_settings();
                 platform::set_fullscreen(window, false);
             }
             let (glyph, label) = fullscreen_icon(window);
@@ -1259,7 +1260,7 @@ impl Ui {
     /// Shows the cast setup, or the cast in progress, in a `card`.
     fn cast_card(&mut self, ui: &mut egui::Ui, immersive: bool) {
         let readout =
-            (self.settings.stats && self.send.casting() && !self.send.stopping()).then(|| {
+            (self.settings.stats() && self.send.casting() && !self.send.stopping()).then(|| {
                 self.send.stats().map_or_else(
                     || vec![("Media Sent", "-".to_owned())],
                     |stats| stats.rows("Media Sent"),
@@ -1584,7 +1585,7 @@ impl Ui {
     /// Shows the PIN editor with New PIN, and the switches for the PIN.
     /// Without Require PIN the editor is dimmed and empty.
     fn pin_controls(&mut self, ui: &mut egui::Ui) {
-        let required = self.settings.require_pin;
+        let required = self.settings.require_pin();
         let mut changed = false;
         let label = heading(ui, "Connection PIN");
         ui.add_enabled_ui(required, |ui| {
@@ -1638,7 +1639,7 @@ impl Ui {
                 self.pin_error = None;
                 changed = true;
             }
-            let keep = self.settings.saved_pin.is_some();
+            let keep = self.settings.saved_pin().is_some();
             if switch(ui, keep, "Keep This PIN") {
                 self.access.set_keep(&mut self.settings, !keep);
                 changed = true;
@@ -1663,70 +1664,74 @@ impl Ui {
             PlaybackMode::Smooth,
         ];
         heading(ui, "Playback");
-        let current = self.settings.playback;
+        let current = self.settings.playback();
         let selected = MODES.iter().position(|&mode| mode == current);
         let picked = segments(ui, &["Fast", "Balanced", "Smooth"], selected, width);
-        if let Some(mode) = picked.map(|index| MODES[index])
-            && mode != current
-        {
-            self.settings.playback = mode;
-            audio.set_mode(mode);
+        if let Some(mode) = picked.map(|index| MODES[index]) {
+            self.settings.set_playback(mode);
+            if mode != current {
+                audio.set_mode(mode);
+            }
             self.save_settings();
         }
     }
 
     fn options(&mut self, ui: &mut egui::Ui) {
-        if switch(ui, self.settings.stats, "Show Stats") {
-            self.settings.stats = !self.settings.stats;
+        if switch(ui, self.settings.stats(), "Show Stats") {
+            self.settings.set_stats(!self.settings.stats());
             self.save_settings();
         }
-        if switch(ui, self.settings.inhibit, "Keep Screen Awake") {
-            self.settings.inhibit = !self.settings.inhibit;
+        if switch(ui, self.settings.inhibit(), "Keep Screen Awake") {
+            self.settings.set_inhibit(!self.settings.inhibit());
             self.save_settings();
             self.update_inhibition();
         }
     }
 
     fn audio_controls(&mut self, ui: &mut egui::Ui, audio: &Audio, width: f32, unavailable: bool) {
+        let mut volume = self.settings.volume();
         let glyph = if unavailable {
             icon::SPEAKER_X
-        } else if self.settings.muted {
+        } else if self.settings.muted() {
             icon::SPEAKER_SLASH
-        } else if self.settings.volume == 0.0 {
+        } else if volume == 0.0 {
             icon::SPEAKER_NONE
-        } else if self.settings.volume < 0.5 {
+        } else if volume < 0.5 {
             icon::SPEAKER_LOW
         } else {
             icon::SPEAKER_HIGH
         };
         ui.add_enabled_ui(!unavailable, |ui| {
-            let label = if self.settings.muted {
+            let label = if self.settings.muted() {
                 "Unmute"
             } else {
                 "Mute"
             };
             let clicked = icon_button(ui, glyph, label).clicked();
             if clicked {
-                self.settings.muted = !self.settings.muted;
+                self.settings.set_muted(!self.settings.muted());
             }
             ui.visuals_mut().selection.bg_fill = ACCENT;
             ui.spacing_mut().slider_width = width.min(ui.available_width());
             let slider = ui.add(
-                Slider::new(&mut self.settings.volume, 0.0..=1.0)
+                Slider::new(&mut volume, 0.0..=1.0)
                     .show_value(false)
                     .trailing_fill(true),
             );
             slider.widget_info(|| {
-                let volume = f64::from(self.settings.volume);
+                let volume = f64::from(volume);
                 egui::WidgetInfo::slider(ui.is_enabled(), volume, "Volume")
             });
             self.dragging_volume = !unavailable && slider.dragged();
             if slider.changed() {
                 self.volume_dirty = true;
-                self.settings.muted = false;
+                self.settings.set_volume(volume);
+                if self.settings.muted() {
+                    self.settings.set_muted(false);
+                }
             }
             if clicked || slider.changed() {
-                audio.set_gain(self.settings.volume, self.settings.muted);
+                audio.set_gain(self.settings.volume(), self.settings.muted());
             }
             if clicked {
                 self.save_settings();
@@ -1736,7 +1741,7 @@ impl Ui {
 
     fn scales(&mut self, ui: &mut egui::Ui, geometry: Option<Geometry>, tray: Option<f32>) {
         let zoom = geometry.and_then(|geometry| geometry.zoom_label(self.view));
-        let current = self.settings.scale;
+        let current = self.settings.scale();
         let labels = Scale::ALL.map(|scale| match &zoom {
             Some(zoom) if scale == current => zoom.as_str(),
             _ => scale.name(),
@@ -1755,11 +1760,11 @@ impl Ui {
                 picked
             }
         };
-        if let Some(scale) = picked.map(|index| Scale::ALL[index])
-            && scale != current
-        {
-            self.settings.scale = scale;
-            self.view = View::default();
+        if let Some(scale) = picked.map(|index| Scale::ALL[index]) {
+            self.settings.set_scale(scale);
+            if scale != current {
+                self.view = View::default();
+            }
             self.save_settings();
         }
     }
@@ -1778,14 +1783,16 @@ impl Ui {
     fn orientations(&mut self, ui: &mut egui::Ui, tray: Option<f32>) {
         let current = self.orientation();
         let mut orientation = current;
+        let mut horizontal = current.flip_horizontal();
+        let mut vertical = current.flip_vertical();
         ui.add_enabled_ui(matches!(self.session(), Session::Active(_)), |ui| {
             let rotations = Rotation::ALL.map(Rotation::label);
             let selected = Rotation::ALL
                 .iter()
-                .position(|&rotation| rotation == orientation.rotation);
+                .position(|&rotation| rotation == orientation.rotation());
             let flips = [
-                ("Flip Horizontal", &mut orientation.flip_horizontal),
-                ("Flip Vertical", &mut orientation.flip_vertical),
+                ("Flip Horizontal", &mut horizontal),
+                ("Flip Vertical", &mut vertical),
             ];
             let gap = ui.spacing().item_spacing.x;
             let flip_width = flips
@@ -1795,7 +1802,7 @@ impl Ui {
             let width = tray.unwrap_or_else(|| MENU_WIDTH.max(2.0 * flip_width + gap));
             if let Some(index) = segments(ui, &rotations, selected, width) {
                 close_menu(ui);
-                orientation.rotation = Rotation::ALL[index];
+                orientation.set_rotation(Rotation::ALL[index]);
             }
             ui.horizontal_wrapped(|ui| {
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = INSET;
@@ -1810,9 +1817,20 @@ impl Ui {
                 }
             });
         });
+        if horizontal != current.flip_horizontal() {
+            orientation.set_flip_horizontal(horizontal);
+        }
+        if vertical != current.flip_vertical() {
+            orientation.set_flip_vertical(vertical);
+        }
         if orientation != current {
-            self.view = View::default();
-            self.settings.orientation = orientation;
+            if orientation.rotation() != current.rotation()
+                || horizontal != current.flip_horizontal()
+                || vertical != current.flip_vertical()
+            {
+                self.view = View::default();
+            }
+            self.settings.set_orientation(orientation);
             self.save_settings();
         }
     }
@@ -2787,7 +2805,7 @@ fn readout(
             }
         });
         for (name, indent, spread) in rows {
-            if indent > 0.0 && !settings.breakdown {
+            if indent > 0.0 && !settings.breakdown() {
                 continue;
             }
             ui.horizontal(|ui| {
@@ -2833,10 +2851,13 @@ fn readout(
                 cell(ui, &underruns, number, Align2::RIGHT_TOP, TEXT);
                 ui.label(RichText::new("underruns").color(WEAK));
             });
-            if settings.audio_breakdown {
+            if settings.audio_breakdown() {
                 for (label_text, value) in [
-                    ("Volume", format!("{:.0}%", settings.volume * 100.0)),
-                    ("Mute", if settings.muted { "on" } else { "off" }.to_owned()),
+                    ("Volume", format!("{:.0}%", settings.volume() * 100.0)),
+                    (
+                        "Mute",
+                        if settings.muted() { "on" } else { "off" }.to_owned(),
+                    ),
                 ] {
                     ui.horizontal(|ui| {
                         ui.add_space(INDENT);
@@ -2886,13 +2907,13 @@ fn readout(
     // around it. Only the "Local Playback" and "Audio" labels and the arrows after
     // them, in areas of their own drawn just above the readout, take clicks.
     let layer = readout.response.layer_id;
-    let latency = arrow_toggle(ctx, "breakdown", toggle, settings.breakdown, layer);
+    let latency = arrow_toggle(ctx, "breakdown", toggle, settings.breakdown(), layer);
     let audio = audio_toggle.is_some_and(|rect| {
         arrow_toggle(
             ctx,
             "audio_breakdown",
             rect,
-            settings.audio_breakdown,
+            settings.audio_breakdown(),
             layer,
         )
     });
@@ -3441,10 +3462,8 @@ mod tests {
         let (save, _) = std::sync::mpsc::channel();
         let (inhibition, _) = std::sync::mpsc::channel();
         let access = Access::test("Meeting Room", Pin::parse("048213"));
-        let settings = Settings {
-            role: Role::Receive,
-            ..Settings::default()
-        };
+        let mut settings = Settings::default();
+        settings.set_role(Role::Receive);
         Ui::new(|_| false, settings, save, inhibition, access)
     }
 
@@ -3539,7 +3558,7 @@ mod tests {
             (Shell::Mobile, Layout::Framed, false, true),
         ] {
             ui.shell = shell;
-            ui.settings.layout = layout;
+            ui.settings.set_layout(layout);
             for role in [Role::Receive, Role::Cast] {
                 ui.role = role;
                 // Cast on a desktop always has the header.
@@ -3684,11 +3703,9 @@ mod tests {
             audio: track("Opus"),
             ..CastStats::default()
         });
-        let settings = Settings {
-            breakdown: true,
-            audio_breakdown: true,
-            ..Settings::default()
-        };
+        let mut settings = Settings::default();
+        settings.set_breakdown(true);
+        settings.set_audio_breakdown(true);
         let audio = Readings {
             available: true,
             ..Readings::default()
@@ -3743,7 +3760,7 @@ mod tests {
         use crate::media::stats::CastStats;
         let ctx = egui::Context::default();
         let mut ui = test_ui();
-        ui.settings.stats = true;
+        ui.settings.set_stats(true);
         drop(ui.send.share("https://192.0.2.7:8443"));
         let (shown, _) = card_pass(&ctx, &mut ui, 320.0, 568.0);
         let names: Vec<_> = shown.iter().map(|(text, _)| text.as_str()).collect();
@@ -3839,7 +3856,7 @@ mod tests {
             let mut ui = test_ui();
             ui.shell = shell;
             ui.role = Role::Cast;
-            ui.settings.stats = true;
+            ui.settings.set_stats(true);
             ui.panel = top == 0.0;
             drop(ui.send.share("https://192.0.2.7:8443"));
             ui.send
@@ -3938,12 +3955,18 @@ mod tests {
         assert!(sent.try_recv().is_err());
         assert!(card_text(&mut ui, 960.0, 540.0).contains(&"Checking capture sources".into()));
 
+        assert!(saved.try_recv().is_err());
+        let mut expected = ui.settings.clone();
+        ui.select_role(Role::Cast);
+        expected.set_role(Role::Cast);
+        assert_eq!(saved.try_recv().unwrap(), expected);
+
         ui.select_role(Role::Receive);
         assert_eq!(sent.try_recv(), Ok(Command::Receive));
         let config = toml::to_string(&saved.try_recv().unwrap()).unwrap();
         let ui = open(toml::from_str(&config).unwrap());
         assert_eq!(ui.role, Role::Receive);
-        assert_eq!(ui.settings.volume, 0.5);
+        assert_eq!(ui.settings.volume(), 0.5);
         assert_eq!(sent.try_recv(), Ok(Command::Receive));
         assert!(saved.try_recv().is_err());
     }
@@ -3954,7 +3977,7 @@ mod tests {
         let (save, saved) = mpsc::channel();
         ui.save = save;
         ui.shell = Shell::Custom;
-        ui.settings.layout = Layout::Immersive;
+        ui.settings.set_layout(Layout::Immersive);
         // A rejected switch returns to Receive without overwriting the saved layout.
         ui.select_role(Role::Cast);
         assert_eq!(ui.role, Role::Cast);
@@ -3962,24 +3985,50 @@ mod tests {
         assert!(saved.try_recv().is_err());
         ui.yielded(false);
         assert_eq!(ui.role, Role::Receive);
-        assert_eq!(ui.settings.layout, Layout::Immersive);
+        assert_eq!(ui.settings.layout(), Layout::Immersive);
         assert!(saved.try_recv().is_err());
         // An accepted switch saves Framed as the layout.
         ui.select_role(Role::Cast);
         ui.yielded(true);
         assert_eq!(ui.role, Role::Cast);
-        assert_eq!(ui.settings.layout, Layout::Framed);
+        assert_eq!(ui.settings.layout(), Layout::Framed);
         let settings = saved.try_recv().unwrap();
         assert_eq!(
-            (settings.role, settings.layout),
+            (settings.role(), settings.layout()),
             (Role::Cast, Layout::Framed)
         );
         ui.select_role(Role::Receive);
-        assert_eq!(saved.try_recv().unwrap().role, Role::Receive);
+        assert_eq!(saved.try_recv().unwrap().role(), Role::Receive);
         ui.select_role(Role::Cast);
         ui.yielded(true);
-        assert_eq!(saved.try_recv().unwrap().role, Role::Cast);
+        assert_eq!(saved.try_recv().unwrap().role(), Role::Cast);
         assert!(saved.try_recv().is_err());
+    }
+
+    #[test]
+    fn choosing_balanced_saves_the_default_playback_mode() {
+        let (mut ui, saved) = saving_ui();
+        let mut expected = ui.settings.clone();
+        let audio = Audio::new(1.0, false).unwrap();
+        let ctx = egui::Context::default();
+        let mut pass = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            texts_of(ctx.run_ui(input, |root| ui.playback(root, &audio, OPTIONS_WIDTH)))
+        };
+        let balanced = pass(vec![])
+            .into_iter()
+            .find(|(text, _)| text == "Balanced")
+            .unwrap()
+            .1
+            .center();
+        assert!(saved.try_recv().is_err());
+        pass(vec![Event::PointerMoved(balanced), press(balanced, true)]);
+        pass(vec![press(balanced, false)]);
+        expected.set_playback(PlaybackMode::Balanced);
+        assert_eq!(saved.try_recv().unwrap(), expected);
     }
 
     #[test]
@@ -3991,7 +4040,8 @@ mod tests {
         });
         let (save, changes) = mpsc::channel();
         ui.save = save;
-        let audio = Audio::new(0.5, false).unwrap();
+        let mut expected = ui.settings.clone();
+        let audio = Audio::new(ui.settings.volume(), false).unwrap();
         let ctx = egui::Context::default();
         let mut pass = |events, enabled: Option<bool>| {
             let mut area = Rect::NOTHING;
@@ -4020,6 +4070,14 @@ mod tests {
         let point = |offset| pos2(area.left() + offset, area.center().y);
         let start = point(65.0);
         let end = point(100.0);
+        let full = area.right_center();
+        pass(vec![Event::PointerMoved(end), press(end, true)], enabled);
+        pass(vec![Event::PointerMoved(full)], enabled);
+        assert!(changes.try_recv().is_err());
+        pass(vec![press(full, false)], enabled);
+        expected.set_volume(1.0);
+        assert_eq!(changes.try_recv().unwrap(), expected);
+
         pass(
             vec![Event::PointerMoved(start), press(start, true)],
             enabled,
@@ -4027,14 +4085,14 @@ mod tests {
         pass(vec![Event::PointerMoved(end)], enabled);
         assert!(changes.try_recv().is_err());
         pass(vec![press(end, false)], enabled);
-        let volume = changes.try_recv().unwrap().volume;
+        let volume = changes.try_recv().unwrap().volume();
         assert!(volume > 0.0 && volume < 1.0);
         assert!(changes.try_recv().is_err());
 
         let mute = point(15.0);
         pass(vec![Event::PointerMoved(mute), press(mute, true)], enabled);
         pass(vec![press(mute, false)], enabled);
-        assert!(changes.try_recv().unwrap().muted);
+        assert!(changes.try_recv().unwrap().muted());
         pass(vec![press(mute, true)], disabled);
         pass(vec![press(mute, false)], disabled);
         pass(vec![], enabled);
@@ -4043,8 +4101,8 @@ mod tests {
         assert!(changes.try_recv().is_err());
         pass(vec![], None);
         let saved = changes.try_recv().unwrap();
-        assert!(saved.volume < volume);
-        assert!(!saved.muted);
+        assert!(saved.volume() < volume);
+        assert!(!saved.muted());
         pass(vec![press(start, false)], None);
         assert!(changes.try_recv().is_err());
 
@@ -4052,7 +4110,7 @@ mod tests {
         pass(vec![Event::PointerMoved(end), press(end, true)], enabled);
         assert!(changes.try_recv().is_err());
         ui.set_status(Status::default());
-        assert_eq!(changes.try_recv().unwrap().volume, volume);
+        assert_eq!(changes.try_recv().unwrap().volume(), volume);
     }
 
     #[test]
@@ -4576,7 +4634,7 @@ mod tests {
         let (mut ui, sent) = role_ui();
         ui.observed = false;
         ui.role = Role::Cast;
-        ui.settings.role = Role::Cast;
+        ui.settings.set_role(Role::Cast);
         assert!(!ui.browsing_nearby());
         assert!(!ui.can_select_role());
         ui.set_background(BackgroundCast::Idle);
@@ -5251,12 +5309,12 @@ mod tests {
         let ctx = egui::Context::default();
         theme(&ctx);
         menu_press(&ctx, &mut ui, "Keep This PIN");
-        assert_eq!(saved.try_recv().unwrap().saved_pin, Pin::parse("048213"));
+        assert_eq!(saved.try_recv().unwrap().saved_pin(), Pin::parse("048213"));
 
         menu_press(&ctx, &mut ui, "Require PIN");
         let settings = saved.try_recv().unwrap();
-        assert!(!settings.require_pin);
-        assert_eq!(settings.saved_pin, Pin::parse("048213"));
+        assert!(!settings.require_pin());
+        assert_eq!(settings.saved_pin(), Pin::parse("048213"));
         assert_eq!(pin_in_use(&ui), None);
         // The open receiver's editor is empty and takes no input.
         let texts = menu_pass(&ctx, &mut ui, vec![]);
@@ -5266,11 +5324,11 @@ mod tests {
         assert!(saved.try_recv().is_err());
 
         menu_press(&ctx, &mut ui, "Require PIN");
-        assert!(saved.try_recv().unwrap().require_pin);
+        assert!(saved.try_recv().unwrap().require_pin());
         assert_eq!(pin_in_use(&ui).as_deref(), Some("048213"));
         assert_eq!(ui.pin_draft, "048213");
         menu_press(&ctx, &mut ui, "Keep This PIN");
-        assert_eq!(saved.try_recv().unwrap().saved_pin, None);
+        assert_eq!(saved.try_recv().unwrap().saved_pin(), None);
     }
 
     #[test]

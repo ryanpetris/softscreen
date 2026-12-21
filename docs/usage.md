@@ -294,7 +294,7 @@ On Android with a connected hardware keyboard, all shortcuts above except `F11` 
 
 ## Configuration File
 
-Softscreen saves your preferences automatically. If you want to customize the receiver name, back up, or inspect your settings, `config.toml` is stored at:
+Softscreen saves your preferences automatically. It keeps values you set in the app or in `config.toml`, even when you change a setting back to its default. Missing settings use the defaults listed below. The file location depends on your platform.
 
 - **Linux**: `$XDG_CONFIG_HOME/softscreen/config.toml` (when `XDG_CONFIG_HOME` is an absolute path), otherwise `~/.config/softscreen/config.toml`
 - **Windows**: `%APPDATA%\Softscreen\config.toml`

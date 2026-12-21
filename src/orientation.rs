@@ -29,14 +29,41 @@ impl Rotation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Orientation {
-    pub rotation: Rotation,
-    pub flip_horizontal: bool,
-    pub flip_vertical: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotation: Option<Rotation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flip_horizontal: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flip_vertical: Option<bool>,
 }
 
 impl Orientation {
+    pub fn rotation(&self) -> Rotation {
+        self.rotation.unwrap_or_default()
+    }
+
+    pub fn set_rotation(&mut self, rotation: Rotation) {
+        self.rotation = Some(rotation);
+    }
+
+    pub fn flip_horizontal(&self) -> bool {
+        self.flip_horizontal.unwrap_or_default()
+    }
+
+    pub fn set_flip_horizontal(&mut self, flip_horizontal: bool) {
+        self.flip_horizontal = Some(flip_horizontal);
+    }
+
+    pub fn flip_vertical(&self) -> bool {
+        self.flip_vertical.unwrap_or_default()
+    }
+
+    pub fn set_flip_vertical(&mut self, flip_vertical: bool) {
+        self.flip_vertical = Some(flip_vertical);
+    }
+
     pub fn size(self, [width, height]: [u32; 2]) -> [u32; 2] {
-        match self.rotation {
+        match self.rotation() {
             Rotation::Deg0 | Rotation::Deg180 => [width, height],
             Rotation::Deg90 | Rotation::Deg270 => [height, width],
         }
@@ -44,14 +71,14 @@ impl Orientation {
 
     /// Rows of the inverse transform about the center of the frame.
     pub fn uv_rows(self) -> [f32; 4] {
-        let [ux, uy, vx, vy] = match self.rotation {
+        let [ux, uy, vx, vy] = match self.rotation() {
             Rotation::Deg0 => [1.0, 0.0, 0.0, 1.0],
             Rotation::Deg90 => [0.0, 1.0, -1.0, 0.0],
             Rotation::Deg180 => [-1.0, 0.0, 0.0, -1.0],
             Rotation::Deg270 => [0.0, -1.0, 1.0, 0.0],
         };
-        let x = if self.flip_horizontal { -1.0 } else { 1.0 };
-        let y = if self.flip_vertical { -1.0 } else { 1.0 };
+        let x = if self.flip_horizontal() { -1.0 } else { 1.0 };
+        let y = if self.flip_vertical() { -1.0 } else { 1.0 };
         [ux * x, uy * y, vx * x, vy * y]
     }
 }
@@ -71,9 +98,9 @@ mod tests {
                     .enumerate()
             {
                 let orientation = Orientation {
-                    rotation,
-                    flip_horizontal,
-                    flip_vertical,
+                    rotation: Some(rotation),
+                    flip_horizontal: Some(flip_horizontal),
+                    flip_vertical: Some(flip_vertical),
                 };
                 let [ux, uy, vx, vy] = orientation.uv_rows();
                 for (index, [x, y]) in corners.into_iter().enumerate() {

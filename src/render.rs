@@ -913,7 +913,7 @@ impl Renderer {
             inbox.lock().unwrap().spare = frame.bytes;
             usable.then_some([frame.received, frame.ready])
         });
-        if ui.settings.stats {
+        if ui.settings.stats() {
             self.stats.cast = inbox.lock().unwrap().cast_stats();
         }
 
@@ -1039,7 +1039,7 @@ impl Renderer {
         // placeholders and still follows the connection.
         let readout = self
             .last_frame
-            .filter(|_| ui.settings.stats)
+            .filter(|_| ui.settings.stats())
             .map(|at| if at.elapsed() < STALE { at } else { Instant::now() } + STALE);
         next.into_iter().chain(readout).min()
     }

@@ -38,59 +38,160 @@ pub enum PlaybackMode {
     Smooth,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub role: Role,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<Role>,
     #[serde(
         deserialize_with = "load_receiver_name",
         skip_serializing_if = "Option::is_none"
     )]
-    pub receiver_name: Option<String>,
-    pub orientation: Orientation,
-    pub scale: Scale,
-    pub layout: Layout,
-    pub playback: PlaybackMode,
-    pub window_size: Option<[u32; 2]>,
-    pub stats: bool,
-    pub muted: bool,
-    pub volume: f32,
-    pub breakdown: bool,
-    pub audio_breakdown: bool,
-    pub inhibit: bool,
-    #[serde(deserialize_with = "load_require_pin")]
-    pub require_pin: bool,
+    receiver_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    orientation: Option<Orientation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scale: Option<Scale>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layout: Option<Layout>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    playback: Option<PlaybackMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_size: Option<[u32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stats: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    muted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    breakdown: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_breakdown: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inhibit: Option<bool>,
+    #[serde(
+        deserialize_with = "load_require_pin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    require_pin: Option<bool>,
     #[serde(
         deserialize_with = "load_saved_pin",
         serialize_with = "save_saved_pin",
         skip_serializing_if = "Option::is_none"
     )]
-    pub saved_pin: Option<Pin>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            role: Role::default(),
-            receiver_name: None,
-            orientation: Orientation::default(),
-            scale: Scale::default(),
-            layout: Layout::default(),
-            playback: PlaybackMode::default(),
-            window_size: None,
-            stats: false,
-            muted: false,
-            volume: 1.0,
-            breakdown: false,
-            audio_breakdown: false,
-            inhibit: true,
-            require_pin: true,
-            saved_pin: None,
-        }
-    }
+    saved_pin: Option<Pin>,
 }
 
 impl Settings {
+    pub fn role(&self) -> Role {
+        self.role.unwrap_or_default()
+    }
+
+    pub fn set_role(&mut self, role: Role) {
+        self.role = Some(role);
+    }
+
+    pub fn orientation(&self) -> Orientation {
+        self.orientation.unwrap_or_default()
+    }
+
+    pub fn set_orientation(&mut self, orientation: Orientation) {
+        self.orientation = Some(orientation);
+    }
+
+    pub fn scale(&self) -> Scale {
+        self.scale.unwrap_or_default()
+    }
+
+    pub fn set_scale(&mut self, scale: Scale) {
+        self.scale = Some(scale);
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.layout.unwrap_or_default()
+    }
+
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.layout = Some(layout);
+    }
+
+    pub fn playback(&self) -> PlaybackMode {
+        self.playback.unwrap_or_default()
+    }
+
+    pub fn set_playback(&mut self, playback: PlaybackMode) {
+        self.playback = Some(playback);
+    }
+
+    pub fn stats(&self) -> bool {
+        self.stats.unwrap_or_default()
+    }
+
+    pub fn set_stats(&mut self, stats: bool) {
+        self.stats = Some(stats);
+    }
+
+    pub fn muted(&self) -> bool {
+        self.muted.unwrap_or_default()
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = Some(muted);
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.volume.unwrap_or(1.0)
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = Some(volume);
+    }
+
+    pub fn breakdown(&self) -> bool {
+        self.breakdown.unwrap_or_default()
+    }
+
+    pub fn set_breakdown(&mut self, breakdown: bool) {
+        self.breakdown = Some(breakdown);
+    }
+
+    pub fn audio_breakdown(&self) -> bool {
+        self.audio_breakdown.unwrap_or_default()
+    }
+
+    pub fn set_audio_breakdown(&mut self, audio_breakdown: bool) {
+        self.audio_breakdown = Some(audio_breakdown);
+    }
+
+    pub fn inhibit(&self) -> bool {
+        self.inhibit.unwrap_or(true)
+    }
+
+    pub fn set_inhibit(&mut self, inhibit: bool) {
+        self.inhibit = Some(inhibit);
+    }
+
+    pub fn require_pin(&self) -> bool {
+        self.require_pin.unwrap_or(true)
+    }
+
+    pub fn set_require_pin(&mut self, require_pin: bool) {
+        self.require_pin = Some(require_pin);
+    }
+
+    pub fn window_size(&self) -> Option<[u32; 2]> {
+        self.window_size
+    }
+
+    pub fn set_window_size(&mut self, size: [u32; 2]) {
+        self.window_size = Some(size);
+    }
+
+    pub fn saved_pin(&self) -> Option<Pin> {
+        self.saved_pin
+    }
+
     pub fn load(path: Option<&Path>) -> Self {
         path.and_then(|path| fs::read_to_string(path).ok())
             .and_then(|data| toml::from_str(&data).ok())
@@ -102,8 +203,8 @@ fn load_receiver_name<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Stri
     Ok(toml::Value::deserialize(input)?.as_str().map(str::to_owned))
 }
 
-fn load_require_pin<'de, D: Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
-    Ok(toml::Value::deserialize(input)?.as_bool().unwrap_or(true))
+fn load_require_pin<'de, D: Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    Ok(toml::Value::deserialize(input)?.as_bool())
 }
 
 fn load_saved_pin<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Pin>, D::Error> {
@@ -182,7 +283,7 @@ impl Access {
             name => name.into(),
         };
         let (policy, receiver) =
-            watch::channel(AccessPolicy::new(settings.require_pin.then_some(pin)));
+            watch::channel(AccessPolicy::new(settings.require_pin().then_some(pin)));
         Ok((
             Self {
                 device_name,
@@ -196,7 +297,7 @@ impl Access {
     #[cfg(test)]
     pub fn test(name: &str, pin: Option<Pin>) -> Self {
         let settings = Settings {
-            require_pin: pin.is_some(),
+            require_pin: Some(pin.is_some()),
             saved_pin: Some(pin.unwrap_or(Pin(*b"000000"))),
             ..Settings::default()
         };
@@ -227,7 +328,7 @@ impl Access {
     }
 
     pub fn set_required(&mut self, settings: &mut Settings, required: bool) {
-        settings.require_pin = required;
+        settings.set_require_pin(required);
         self.update_policy(required);
     }
 
@@ -236,7 +337,7 @@ impl Access {
         if settings.saved_pin.is_some() {
             settings.saved_pin = Some(pin);
         }
-        self.update_policy(settings.require_pin);
+        self.update_policy(settings.require_pin());
     }
 
     pub fn new_pin(&mut self, settings: &mut Settings) -> Result<(), ring::error::Unspecified> {
@@ -291,6 +392,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saves_explicit_defaults_and_omits_untouched_preferences() {
+        let mut settings = toml::from_str::<Settings>("").unwrap();
+        assert_eq!(settings.volume(), 1.0);
+        assert!(settings.inhibit());
+        assert!(toml::to_string_pretty(&settings).unwrap().is_empty());
+
+        settings.set_volume(0.9);
+        settings.set_volume(1.0);
+        let mut orientation = settings.orientation();
+        orientation.set_flip_vertical(true);
+        orientation.set_flip_vertical(false);
+        settings.set_orientation(orientation);
+
+        let saved = toml::to_string_pretty(&settings).unwrap();
+        let expected = "volume = 1.0\n[orientation]\nflip_vertical = false";
+        assert_eq!(
+            toml::from_str::<toml::Table>(&saved).unwrap(),
+            toml::from_str::<toml::Table>(expected).unwrap()
+        );
+        assert_eq!(toml::from_str::<Settings>(&saved).unwrap(), settings);
+    }
+
+    #[test]
     fn preference_saves_preserve_only_a_configured_receiver_name() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -303,7 +427,7 @@ mod tests {
             let (access, _) = Access::new(&settings, "System Device".into()).unwrap();
             assert_eq!(access.device_name(), configured.unwrap_or("System Device"));
 
-            settings.volume = 0.5;
+            settings.set_volume(0.5);
             save(&path, &settings).unwrap();
             let saved = fs::read_to_string(&path).unwrap();
             let values: toml::Table = toml::from_str(&saved).unwrap();
@@ -313,7 +437,7 @@ mod tests {
                     .map(|value| value.as_str().unwrap()),
                 configured
             );
-            assert_eq!(Settings::load(Some(&path)).volume, 0.5);
+            assert_eq!(Settings::load(Some(&path)).volume(), 0.5);
         }
     }
 
@@ -322,7 +446,7 @@ mod tests {
         let settings: Settings =
             toml::from_str("receiver_name = 123\nvolume = 0.5\nsaved_pin = \"012345\"").unwrap();
         assert_eq!(settings.receiver_name, None);
-        assert_eq!(settings.volume, 0.5);
+        assert_eq!(settings.volume(), 0.5);
         assert_eq!(settings.saved_pin, Pin::parse("012345"));
     }
 
@@ -333,18 +457,16 @@ mod tests {
             (PlaybackMode::Balanced, "balanced"),
             (PlaybackMode::Smooth, "smooth"),
         ] {
-            let settings = Settings {
-                playback: mode,
-                ..Settings::default()
-            };
+            let mut settings = Settings::default();
+            settings.set_playback(mode);
             let saved = toml::to_string(&settings).unwrap();
             assert!(saved.contains(&format!("playback = \"{name}\"")));
             assert_eq!(toml::from_str::<Settings>(&saved).unwrap(), settings);
         }
 
         let legacy = toml::from_str::<Settings>("volume = 0.5").unwrap();
-        assert_eq!(legacy.playback, PlaybackMode::Balanced);
-        assert_eq!(legacy.volume, 0.5);
+        assert_eq!(legacy.playback(), PlaybackMode::Balanced);
+        assert_eq!(legacy.volume(), 0.5);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
         fs::write(&path, "playback = \"unknown\"\nvolume = 0.5").unwrap();
@@ -358,17 +480,18 @@ mod tests {
                 "muted = true\nrequire_pin = \"false\"\nsaved_pin = {invalid_pin}"
             ))
             .unwrap();
-            assert!(settings.muted);
-            assert!(settings.require_pin);
+            assert!(settings.muted());
+            assert!(settings.require_pin());
+            assert_eq!(settings.require_pin, None);
             assert!(settings.saved_pin.is_none());
         }
         let open =
             toml::from_str::<Settings>("require_pin = false\nsaved_pin = \"invalid\"").unwrap();
-        assert!(!open.require_pin);
+        assert!(!open.require_pin());
         assert!(open.saved_pin.is_none());
         let legacy = toml::from_str::<Settings>("volume = 0.5").unwrap();
-        assert_eq!(legacy.volume, 0.5);
-        assert!(legacy.require_pin);
+        assert_eq!(legacy.volume(), 0.5);
+        assert!(legacy.require_pin());
     }
 
     #[test]

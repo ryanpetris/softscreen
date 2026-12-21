@@ -158,7 +158,8 @@ impl<T> ApplicationHandler<Event> for App<T> {
                 .with_title("Softscreen")
                 // A smaller window leaves the side panel too little room.
                 .with_min_inner_size(LogicalSize::new(640, 360));
-            if let Some([width, height]) = ui.settings.window_size.filter(|size| !size.contains(&0))
+            if let Some([width, height]) =
+                ui.settings.window_size().filter(|size| !size.contains(&0))
             {
                 attributes = attributes.with_inner_size(LogicalSize::new(width, height));
             }
@@ -242,7 +243,7 @@ impl<T> ApplicationHandler<Event> for App<T> {
             }
             Event::Frame => true,
             Event::SenderStatus(status) => {
-                let shown = ui.settings.stats || !matches!(status, sender::Status::Stats(_));
+                let shown = ui.settings.stats() || !matches!(status, sender::Status::Stats(_));
                 ui.send.progress(status);
                 shown
             }
@@ -259,7 +260,7 @@ impl<T> ApplicationHandler<Event> for App<T> {
                         ..
                     }
                 );
-                let shown = ui.settings.stats || !stats;
+                let shown = ui.settings.stats() || !stats;
                 ui.set_background(cast);
                 shown
             }
@@ -788,9 +789,9 @@ fn run_app<T>(
         .map_err(|_| std::io::Error::other("Cannot generate receiver PIN"))?;
     let redraw = event_loop.create_proxy();
     let audio = Arc::new(audio::Audio::with_redraw(
-        settings.volume,
-        settings.muted,
-        settings.playback,
+        settings.volume(),
+        settings.muted(),
+        settings.playback(),
         move || {
             let _ = redraw.send_event(Event::Frame);
         },
